@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from app.portal_text import days_clock_label, hours_label, minutes_label, portal_zone, t
-from app.venues import is_futures, is_spot
+from app.venues import enabled_venues, is_futures, is_spot
 
 AUDIT_LABELS = {
     "order_success": "SUCCESS",
@@ -247,7 +247,7 @@ def _registered_books() -> list[tuple[str, str]]:
         (deployment.venue, strategy.strategy_id)
         for strategy in load_strategies().values()
         for deployment in strategy.deployments
-        if deployment.enabled and is_futures(deployment.venue)
+        if deployment.enabled and deployment.venue in enabled_venues() and is_futures(deployment.venue)
     )
 
 

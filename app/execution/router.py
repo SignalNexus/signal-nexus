@@ -4,7 +4,7 @@ from pathlib import Path
 import yaml
 
 from app.config_dir import config_file
-from app.venues import asset_class_of, enabled_venues, order_symbol
+from app.venues import asset_class_of, enabled_venues, load_venues, order_symbol
 
 REGISTRY_PATH = config_file("strategies.yml")
 
@@ -82,6 +82,8 @@ def load_strategies(path: Path | None = None) -> dict[str, Strategy]:
 
 def leverage_book(venue: str) -> dict[str, int]:
     book: dict[str, int] = {}
+    if venue not in enabled_venues():
+        return book
     for strategy in load_strategies().values():
         for deployment in strategy.deployments:
             if deployment.venue != venue or not deployment.enabled or deployment.leverage is None:
@@ -103,14 +105,16 @@ def targets_for(strategy: Strategy, action: str) -> tuple[Deployment, ...]:
     return tuple(
         deployment
         for deployment in strategy.deployments
-        if deployment.enabled and _accepts(strategy.side, deployment.venue, action)
+        if _orderable(deployment) and _accepts(strategy.side, deployment.venue, action)
     )
 
 
 def rejection_reason(strategy: Strategy, action: str) -> str | None:
     if targets_for(strategy, action):
         return None
-    enabled = [deployment for deployment in strategy.deployments if deployment.enabled]
+    enabled = [deployment for deployment in strategy.deployments if _orderable(deployment)]
+    if not enabled and any(deployment.enabled for deployment in strategy.deployments):
+        return "venue is disabled"
     if not enabled:
         return "strategy has no enabled deployment"
     kinds = {asset_class_of(deployment.venue) for deployment in enabled}
@@ -183,7 +187,7 @@ def _deployment(raw: object) -> Deployment:
     stop = _row_stop(raw)
     if (
         not isinstance(venue, str)
-        or venue not in enabled_venues()
+        or venue not in load_venues()
         or isinstance(size_quote, bool)
         or not isinstance(size_quote, (int, float))
         or size_quote <= 0
@@ -211,6 +215,10 @@ def _default_side(deployments: tuple[Deployment, ...]) -> str:
     if deployments and all(asset_class_of(item.venue) == "futures" for item in deployments):
         return "short"
     return "long"
+
+
+def _orderable(deployment: Deployment) -> bool:
+    return deployment.enabled and deployment.venue in enabled_venues()
 
 
 def _accepts(side: str, venue: str, action: str) -> bool:

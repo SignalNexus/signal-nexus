@@ -15,6 +15,7 @@ from app.portal_model import (
     strategies_view,
     trades_view,
 )
+from app.portal_balance import render_strategy_balance
 from app.portal_pnl import render_pnl_vol
 from app.portal_text import (
     actual_label,
@@ -459,12 +460,13 @@ def render_trading(view: str, board: dict | None, balances, orders, fetched_at: 
 
 
 def render_analytics(view: str, board: dict | None, backtests: dict, trades: list[dict] | None = None) -> str:
-    current = view if view in {"pnl", "strategies", "backtest"} else "pnl"
+    current = view if view in {"pnl", "strategies", "balance", "backtest"} else "pnl"
     switch = _switch(
         t("Analytics の切り替え"),
         (
             ("pnl", "PnL・Vol", "/portal/analytics"),
             ("strategies", "Strategies", "/portal/analytics?view=strategies"),
+            ("balance", "Strategy Balance", "/portal/analytics?view=balance"),
             ("backtest", "Backtest Comparison", "/portal/analytics?view=backtest"),
         ),
         current,
@@ -474,7 +476,9 @@ def render_analytics(view: str, board: dict | None, backtests: dict, trades: lis
         "backtest": ("Compared Strategies", "Live Average PF", "Backtest Average PF", "Largest Gap Strategy"),
     }
     pin = ""
-    if current == "pnl":
+    if current == "balance":
+        body = render_strategy_balance()
+    elif current == "pnl":
         body = render_pnl_vol(trades)
     elif board is None:
         pin = _blank_summary(labels[current])

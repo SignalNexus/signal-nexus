@@ -67,7 +67,9 @@ def pnl_logo() -> FileResponse:
 def analytics_page(request: Request, view: str = "pnl") -> HTMLResponse:
     if not _session_ok(request):
         return _html(login_page(""))
-    current = view if view in {"pnl", "strategies", "backtest"} else "pnl"
+    current = view if view in {"pnl", "strategies", "balance", "backtest"} else "pnl"
+    if current == "balance":
+        return _html(render_analytics(current, None, {}, None))
     trades = None
     if current == "pnl":
         loaded = _analytics_slice("/api/trades", "trades")

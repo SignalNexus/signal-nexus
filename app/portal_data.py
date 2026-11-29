@@ -10,17 +10,41 @@ from app.portal_text import remaining_label
 ORDER_QUOTE = Decimal("10")
 
 
-def read_roi_bases(path: Path | None = None) -> list[dict[str, date | Decimal]]:
-    """Inclusive capital ranges for ROI (%). Later overlapping rows are ignored."""
+def read_venue_capital(path: Path | None = None) -> dict[str, list[dict[str, date | Decimal]]]:
+    """Inclusive capital ranges for each venue. Later overlapping rows are ignored."""
     source = path or config_file("roi_basis.yml")
     if not source.is_file():
-        return []
+        return {}
     loaded = yaml.safe_load(source.read_text(encoding="utf-8"))
-    rows = loaded.get("bases") if isinstance(loaded, dict) else None
-    if not isinstance(rows, list):
-        return []
+    venues = loaded.get("venue_capital") if isinstance(loaded, dict) else None
+    if not isinstance(venues, dict):
+        return {}
+    found: dict[str, list[dict[str, date | Decimal]]] = {}
+    for name, raw_rows in venues.items():
+        if not isinstance(name, str) or not isinstance(raw_rows, list):
+            continue
+        kept = _capital_ranges(raw_rows)
+        if kept:
+            found[name] = kept
+    return found
+
+
+def venue_capital_on(venue: str, day: date, path: Path | None = None) -> Decimal | None:
+    for row in read_venue_capital(path).get(venue, []):
+        if row["start"] <= day <= row["end"]:
+            capital = row["capital"]
+            return capital if isinstance(capital, Decimal) else None
+    return None
+
+
+def read_roi_bases(path: Path | None = None) -> list[dict[str, date | Decimal]]:
+    """Book capital for each UTC day, summed from the venue ranges that cover it."""
+    return _summed_bases(read_venue_capital(path))
+
+
+def _capital_ranges(raw_rows: list) -> list[dict[str, date | Decimal]]:
     parsed: list[dict[str, date | Decimal]] = []
-    for raw in rows:
+    for raw in raw_rows:
         if not isinstance(raw, dict):
             continue
         start = _iso_date(raw.get("start"))
@@ -38,6 +62,46 @@ def read_roi_bases(path: Path | None = None) -> list[dict[str, date | Decimal]]:
         kept.append(row)
         last_end = row["end"]
     return kept
+
+
+def _summed_bases(book: dict[str, list[dict[str, date | Decimal]]]) -> list[dict[str, date | Decimal]]:
+    points: set[date] = set()
+    for rows in book.values():
+        for row in rows:
+            start = row["start"]
+            end = row["end"]
+            if isinstance(start, date) and isinstance(end, date):
+                points.add(start)
+                points.add(date.max if end >= date.max else end + timedelta(days=1))
+    ordered = sorted(points)
+    segments: list[dict[str, date | Decimal]] = []
+    for index in range(len(ordered) - 1):
+        start = ordered[index]
+        next_point = ordered[index + 1]
+        end = date.max if next_point >= date.max else next_point - timedelta(days=1)
+        if end < start:
+            continue
+        total = Decimal("0")
+        for rows in book.values():
+            for row in rows:
+                row_start = row["start"]
+                row_end = row["end"]
+                capital = row["capital"]
+                if (
+                    isinstance(row_start, date)
+                    and isinstance(row_end, date)
+                    and isinstance(capital, Decimal)
+                    and row_start <= start <= row_end
+                ):
+                    total += capital
+                    break
+        if total <= 0:
+            continue
+        if segments and segments[-1]["end"] == start - timedelta(days=1) and segments[-1]["capital"] == total:
+            segments[-1]["end"] = end
+        else:
+            segments.append({"start": start, "end": end, "capital": total})
+    return segments
 
 
 def _iso_date(value) -> date | None:
