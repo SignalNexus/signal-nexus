@@ -5,7 +5,7 @@ from pathlib import Path
 
 from app.portal_data import read_roi_bases
 from app.portal_text import english, portal_zone, show_text
-from app.venues import enabled_venues
+from app.venues import load_venues
 
 _DEX = {"arcus", "lighter", "hyperliquid", "paradex", "vertex", "grvt", "qfex", "ondo", "risex", "popdex"}
 _LABELS = {
@@ -196,12 +196,9 @@ def _payload(rows: list[dict]) -> dict:
 
 
 def _trades(rows: list[dict]) -> list[dict]:
-    enabled = _enabled_ids()
     prepared = []
     for row in rows:
         venue = str(row.get("venue") or "mexc_spot")
-        if enabled is not None and venue not in enabled:
-            continue
         filled = row.get("filled_at")
         if not filled:
             continue
@@ -228,14 +225,22 @@ def _trades(rows: list[dict]) -> list[dict]:
 
 
 def _venues(trades: list[dict]) -> list[dict]:
-    enabled = _enabled_ids()
-    if enabled is None:
+    traded = {trade["venue"] for trade in trades}
+    catalog = _catalog()
+    if catalog is None:
         ids = []
         for trade in trades:
             if trade["venue"] not in ids:
                 ids.append(trade["venue"])
     else:
-        ids = list(enabled)
+        ids = [
+            venue_id
+            for venue_id, venue in catalog.items()
+            if venue.enabled or venue_id in traded
+        ]
+        for venue_id in traded:
+            if venue_id not in ids:
+                ids.append(venue_id)
     rows = [{"id": "ALL", "label": "All Venues" if english() else "すべての取引所", "type": None, "color": "#94a3b8"}]
     for venue in ids:
         rows.append(
@@ -257,9 +262,9 @@ def _strategies(trades: list[dict]) -> list[dict]:
     return rows
 
 
-def _enabled_ids() -> list[str] | None:
+def _catalog() -> dict | None:
     try:
-        return list(enabled_venues())
+        return load_venues()
     except (OSError, ValueError):
         return None
 
