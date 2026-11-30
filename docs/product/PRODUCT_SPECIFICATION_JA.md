@@ -58,8 +58,9 @@ Your funds, your keys, your infrastructure.
 
 ### Analytics
 
-- 結果と出来高の推移. PnL・Vol は、確定した結果と出来高を、時間、日、月ごとに見ます。単位は USD か、`roi_basis.yml` の基準資金に対する ROI です。
+- 結果と出来高の推移. PnL・Vol は、確定した結果と出来高を、時間、日、月ごとに見ます。単位は USD か、`roi_basis.yml` で会場ごとに足した基準資金に対する ROI です。
 - 戦略の記録. Strategies は、動きのあった戦略を一覧します。
+- 配置の見積もり. Strategy Balance は、保存したバックテストと実運用の発注額から、有効な配置の月間出来高、損益、DD を見積もります。約定は読みません。
 - 運用の履歴. アラートが時刻順にどう処理されたかは、監査の履歴です。ポータルでは Operations の Audit Log として見ます。Analytics の画面は運用の集計であり、この履歴の代わりにはなりません。その画面の表示名は、画面仕様が定義します。
 
 ### Performance
@@ -70,6 +71,14 @@ Performance は Dashboard です。
 - 期間での見え方. 同じ運用を、日、週、月、年で見ます。
 
 Dashboard が見せるのは、自分の運用です。この文書に成績は載せません。
+
+### Strategy Balance
+
+Strategy Balance は、Analytics の中の一つの画面です。
+
+- 保存したバックテスト. `strategy_results.yml` は、Backtest Comparison が使う項目に、`order_quote`、`max_dd_usdt`、`dd_basis` を足せます。`order_quote` はそのテストの発注額で、10 に固定されていません。`dd_basis` は `month` か `profit_width` です。
+- 実運用の発注額. 見積もりは、`strategies.yml` の有効な配置で、そのテストを拡大します。
+- DD. 初期の数字は、配置ごとに上限をかけたあと、配置を足します。口座の資産曲線ではありません。`profit_width` の行は合計に入りません。
 
 ### Backtest Comparison
 

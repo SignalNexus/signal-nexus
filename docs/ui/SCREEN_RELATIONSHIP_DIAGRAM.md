@@ -4,7 +4,7 @@ For documentation structure and responsibilities, see [../DOCUMENTATION_STRUCTUR
 
 This document is the canonical screen navigation diagram. The Japanese edition is [SCREEN_RELATIONSHIP_DIAGRAM_JA.md](SCREEN_RELATIONSHIP_DIAGRAM_JA.md).
 
-No screen places an order. Performance is the Dashboard reading of the run. It is not a separate destination. Backtest Comparison is a page inside Analytics.
+No screen places an order. Performance is the Dashboard reading of the run. It is not a separate destination. Strategy Balance and Backtest Comparison are pages inside Analytics.
 
 Login is the gate in front of Portal. It is not a fifth primary view.
 
@@ -24,6 +24,7 @@ Portal
 ├─ Analytics
 │   ├─ PnL・Vol
 │   ├─ Strategies
+│   ├─ Strategy Balance
 │   └─ Backtest Comparison
 └─ Operations
     ├─ Schedule
@@ -58,6 +59,7 @@ graph TD
   Trading --> Balances
   Analytics --> PnLVol["PnL・Vol"]
   Analytics --> Strategies
+  Analytics --> StrategyBalance["Strategy Balance"]
   Analytics --> BacktestComparison
   Operations --> Schedule
   Operations --> AuditLog
@@ -87,6 +89,7 @@ Portal
   +-- Analytics
   |     |-- PnL・Vol
   |     |-- Strategies
+  |     |-- Strategy Balance
   |     +-- Backtest Comparison
   |
   +-- Operations

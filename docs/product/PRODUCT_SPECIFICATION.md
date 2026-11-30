@@ -52,8 +52,9 @@ The portal reads your operation. Nothing on the screen places an order. It has f
 
 ### Analytics
 
-- Result and volume over time. PnL・Vol shows the realized result and volume by hour, day, and month, in USD or as ROI against the capital in `roi_basis.yml`.
+- Result and volume over time. PnL・Vol shows the realized result and volume by hour, day, and month, in USD or as ROI against the summed venue capital in `roi_basis.yml`.
 - Strategy records. Strategies lists each strategy that has activity in the run.
+- Estimated book. Strategy Balance estimates monthly volume, PnL, and drawdown for each enabled deployment from the stored backtest and the live order size. It does not read fills.
 - Operational history. The time-ordered trail of each alert is the audit trail, shown as the Audit Log under Operations. The Analytics screen summarizes the run. It does not replace that trail. The labels on that screen are defined in the Screen Specification.
 
 ### Performance
@@ -64,6 +65,14 @@ Performance is the Dashboard.
 - Historical views. The same run by day, week, month, and year.
 
 The Dashboard reads your own operation. This document does not publish results.
+
+### Strategy Balance
+
+Strategy Balance is a view under Analytics.
+
+- Stored backtest. `strategy_results.yml` may add `order_quote`, `max_dd_usdt`, and `dd_basis` beside the fields Backtest Comparison uses. `order_quote` is the order size of that test. It is not fixed at 10. `dd_basis` is `month` or `profit_width`.
+- Live order size. The estimate scales that test by the enabled deployment in `strategies.yml`.
+- Drawdown. The default figure caps each deployment, then adds the deployments. It is not the path of the account. A `profit_width` row stays out of the total.
 
 ### Backtest Comparison
 

@@ -4,7 +4,7 @@
 
 この文書は、画面遷移の正本です。英語版 [SCREEN_RELATIONSHIP_DIAGRAM.md](SCREEN_RELATIONSHIP_DIAGRAM.md) が原文です。
 
-どの画面からも注文は出せません。Performance は、Dashboard で運用を読む名前です。別の行き先ではありません。Backtest Comparison は、Analytics の中のページです。
+どの画面からも注文は出せません。Performance は、Dashboard で運用を読む名前です。別の行き先ではありません。Strategy Balance と Backtest Comparison は、Analytics の中のページです。
 
 ログインは、Portal の前の門です。五つ目の主な画面ではありません。
 
@@ -24,6 +24,7 @@ Portal
 ├─ Analytics
 │   ├─ PnL・Vol
 │   ├─ Strategies
+│   ├─ Strategy Balance
 │   └─ Backtest Comparison
 └─ Operations
     ├─ Schedule
@@ -58,6 +59,7 @@ graph TD
   Trading --> Balances
   Analytics --> PnLVol["PnL・Vol"]
   Analytics --> Strategies
+  Analytics --> StrategyBalance["Strategy Balance"]
   Analytics --> BacktestComparison
   Operations --> Schedule
   Operations --> AuditLog
@@ -87,6 +89,7 @@ Portal
   +-- Analytics
   |     |-- PnL・Vol
   |     |-- Strategies
+  |     |-- Strategy Balance
   |     +-- Backtest Comparison
   |
   +-- Operations

@@ -90,9 +90,9 @@ pin job は、それらが違うときに止まります。より新しい公開
 | `config/examples/strategy_results.yml.example` | `config/strategy_results.yml` |
 | `config/examples/venues.yml.example` | `config/venues.yml` |
 
-`locale.yml` は Portal の言語と時計です。`month_target.yml` は月の目標です。`ops_schedule.yml` は運用の予定です。`protective_exit.yml` は protective exit の対応です。`strategies.yml` は registry です。`strategy_results.yml` は結果のラベルです。`venues.yml` は runtime のカタログです。`enabled: false` の会場は、有効な会場に含まれません。
+`locale.yml` は Portal の言語と時計です。`month_target.yml` は月の目標です。`ops_schedule.yml` は運用の予定です。`protective_exit.yml` は protective exit の対応です。`strategies.yml` は registry です。`strategy_results.yml` は保存したバックテストです。Backtest Comparison は `trades`、`wins`、`pnl_usdt`、`start_date`、`end_date` を必要とします。Strategy Balance は、任意の `order_quote`、`max_dd_usdt`、`dd_basis`（`month` または `profit_width`）も読みます。`order_quote` はそのテストの発注額で、10 に固定されていません。`month` が既定で、DD の合計に入ります。`profit_width` は行に出し、合計からは外します。`order_quote` が無いと、拡大した損益と DD は空です。DD には `max_dd_usdt` も必要です。`venues.yml` は runtime のカタログです。`enabled: false` の会場は、有効な会場に含まれません。
 
-`roi_basis.yml` は任意で、この7ファイルには含まれません。ROI (%) を基準資金の期間で変えるときは、`config/examples/roi_basis.yml.example` を `config/roi_basis.yml` へコピーします。各行は含む `start`、`end`、`capital_usd` を持ち、期間は重ねません。約定は、その UTC 日付を含む行の基準資金を使います。区切りは Dashboard の PnL と同じです。
+`roi_basis.yml` は任意で、この7ファイルには含まれません。ROI を会場の資金で出すときは、`config/examples/roi_basis.yml.example` を `config/roi_basis.yml` へコピーします。中身は `venue_capital` です。会場 id ごとに、含む `start`、`end`、`capital_usd` の期間を並べます。一つの会場の期間は重ねません。前の期間と重なる後の行は無視します。PnL・Vol は、約定の確定した結果を、その UTC 日付を含む会場の期間の合計で割ります。区切りは Dashboard の PnL と同じです。Strategy Balance は、会場の想定月間損益を、今日を含むその会場の期間で割ります。当たる期間が無い会場は、ROI を出しません。
 
 `venueadd/venues.yaml` は、この7ファイルには含まれません。購入まで `venues: []` のままにします。
 
