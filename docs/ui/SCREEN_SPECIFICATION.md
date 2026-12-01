@@ -56,7 +56,7 @@ Displayed information.
 Some value labels are currently displayed in Japanese. The information described in this document corresponds to those labels.
 
 - Today. Result for the month so far, month volume, month target, progress against that target, amount still required, and the month-end projection. A fold shows one card for each venue id with `enabled: true` in `venues.yml`. MEXC Spot and MEXC Futures share one card. A disabled id is omitted.
-- Risk Summary. Count of open positions and unrealized result. A fold shows the same block by venue.
+- Risk Summary. Long and short open-position counts, and the unrealized result. A fold shows the same split by venue. Spot positions count as long.
 - Operations. Name, due date, and state for tasks that are upcoming or overdue.
 - System Health. Mode (`dry_run` or `live`), whether new orders are allowed, whether the aggregate is available, whether ingest is current, and the time of the latest alert.
 - PnL. Realized result for the day, the week, the month, and the year. A fold shows the same periods by venue. View PnL・Vol sits below the block.

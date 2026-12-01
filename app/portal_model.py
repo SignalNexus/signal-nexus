@@ -73,10 +73,11 @@ def positions_view(rows: list[dict], now: datetime) -> dict:
         unrealized = decimal(row.get("unrealized"))
         spent = decimal(row.get("quote_spent")) or Decimal("0")
         quantity = decimal(row.get("quantity")) or Decimal("0")
+        side = str(row.get("side") or "").lower()
         opened = moment(row["opened_at"])
         price = None
         if unrealized is not None and quantity != 0:
-            if str(row.get("side") or "").lower() == "short":
+            if side == "short":
                 price = (spent - unrealized) / quantity
             else:
                 price = (unrealized + spent) / quantity
@@ -95,12 +96,20 @@ def positions_view(rows: list[dict], now: datetime) -> dict:
                 "hold": hold_label(now - opened),
                 "price": price,
                 "base": str(row.get("symbol") or "").split("/", 1)[0],
+                "side": side,
             }
         )
     prepared.sort(key=lambda item: (item["unrealized"] is None, item["unrealized"] or Decimal("0"), item["opened_at"]))
     known = [item["unrealized"] for item in prepared if item["unrealized"] is not None]
     total = None if prepared and not known else sum(known, Decimal("0"))
-    return {"rows": prepared, "count": len(prepared), "total": total}
+    shorts = sum(1 for item in prepared if item["side"] == "short")
+    return {
+        "rows": prepared,
+        "count": len(prepared),
+        "long": len(prepared) - shorts,
+        "short": shorts,
+        "total": total,
+    }
 
 
 def strategies_view(rows: list[dict]) -> dict:

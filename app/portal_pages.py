@@ -182,7 +182,7 @@ table.stick thead th {
 .today { margin-top: 18px; padding: 20px; border-color: var(--violet); }
 .today-grid, .summary, .risk, .health, .periods, .prio { display: grid; gap: 12px; }
 .today-grid, .summary, .health, .periods { grid-template-columns: 1fr 1fr; }
-.risk { grid-template-columns: 1fr 1fr; }
+.risk { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .hero { grid-column: 1 / -1; }
 .metric span, .summary span, .health span, .periods span { display: block; color: var(--muted); font-size: 13px; }
 .metric strong, .summary strong, .health strong, .periods strong {
@@ -1499,7 +1499,7 @@ def _venue_body(board: dict, card: dict, kind: str, month: str, positions: list[
             total = view["total"]
             text = f"0.00 USD" if total == 0 else _signed(total, "USD")
             lines.append(
-                f'<div class="venue-line"><span>{escape(label)} · Open {view["count"]}</span>'
+                f'<div class="venue-line"><span>{escape(label)} · Long {view["long"]} · Short {view["short"]}</span>'
                 f'<strong class="{_tone(total)}">{text}</strong></div>'
             )
         return f'<div class="venue-lines">{"".join(lines)}</div>'
@@ -1678,7 +1678,8 @@ def _risk_cards(view: dict, unit: str = "USD") -> str:
     text = f"0.00 {unit}" if total == 0 else _signed(total, unit)
     return (
         '<div class="risk">'
-        f'<div class="metric"><span>Open Positions</span><strong>{view["count"]}</strong></div>'
+        f'<div class="metric"><span>Long</span><strong>{view["long"]}</strong></div>'
+        f'<div class="metric"><span>Short</span><strong>{view["short"]}</strong></div>'
         f'<div class="metric"><span>Unrealized PnL</span><strong class="{_tone(total)}">{text}</strong></div>'
         "</div>"
     )
