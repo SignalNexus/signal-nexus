@@ -42,6 +42,8 @@ def send(method: str, path: str, body: dict | None, *, timeout: float, label: st
             reason = str(payload.get("detail") or payload.get("error") or "")
         if response.status_code == 403 and reason == "profit lock":
             return {"status": "not_sent", "sent": False, "reason": "profit lock"}
+        if response.status_code == 404 and reason == "strategy is unavailable":
+            return {"status": "not_sent", "sent": False, "reason": "strategy is unavailable"}
         raise RemoteError(f"{label} executor was not accepted {response.status_code} {reason}".rstrip())
     try:
         payload = response.json()

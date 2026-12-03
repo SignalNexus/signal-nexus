@@ -15,6 +15,30 @@ def configured() -> bool:
     return bool(os.environ.get("ANALYTICS_DATABASE_URL", "").strip())
 
 
+def client_order_filled(venue: str, client_order_id: str) -> bool:
+    if not venue or not client_order_id or not configured():
+        return False
+    try:
+        with connect() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM fills
+                WHERE venue = %(venue)s
+                  AND (
+                    exchange_client_order_id = %(client_order_id)s
+                    OR client_order_id = %(client_order_id)s
+                  )
+                LIMIT 1
+                """,
+                {"venue": venue, "client_order_id": client_order_id},
+            ).fetchone()
+    except Exception:
+        logger.warning("client order fill was not read")
+        return False
+    return row is not None
+
+
 def connect():
     url = os.environ.get("ANALYTICS_DATABASE_URL", "").strip()
     if not url:

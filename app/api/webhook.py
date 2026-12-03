@@ -183,6 +183,12 @@ def _execute_live(strategy, action, client_order_id, strategies, exit_bar_close_
     return execute_order(strategy, action, client_order_id, exit_bar_close_ms)
 
 
+def _client_filled(venue: str, client_order_id: str) -> bool:
+    from app.execution.strategy_lots import client_order_filled
+
+    return client_order_filled(venue, client_order_id)
+
+
 def _overall(rows: list[dict[str, str]]) -> str:
     statuses = {row["status"] for row in rows}
     if len(statuses) == 1:
@@ -235,33 +241,55 @@ def _run_deployment(
         )
         return {"venue": deployment.venue, "status": "dry_run"}
     _notify(tasks, received)
-    try:
-        result = _execute_live(
-            bound,
-            payload.action,
-            payload.client_order_id,
-            load_strategies(),
-            payload.exit_bar_close_ms(),
-        )
-    except Exception as exc:
-        text = public_order_error(exc)
-        if "timeout" in text.lower():
-            settle(payload.client_order_id, deployment.venue, retry=True)
-            _notify(
-                tasks,
-                order_not_sent(
-                    payload.strategy_id,
-                    payload.symbol,
-                    payload.action,
-                    size_quote,
-                    "order result unknown",
-                    venue=venue,
-                ),
+    result = None
+    for attempt in (1, 2):
+        try:
+            result = _execute_live(
+                bound,
+                payload.action,
+                payload.client_order_id,
+                load_strategies(),
+                payload.exit_bar_close_ms(),
             )
-            return {"venue": deployment.venue, "status": "not_sent"}
-        settle(payload.client_order_id, deployment.venue, retry=False)
-        _notify(tasks, order_failed(payload.strategy_id, text, venue=venue))
-        return {"venue": deployment.venue, "status": "order_failed"}
+            break
+        except Exception as exc:
+            text = public_order_error(exc)
+            timed_out = "timeout" in text.lower()
+            if timed_out and attempt == 1 and _client_filled(venue, payload.client_order_id):
+                settle(payload.client_order_id, deployment.venue, retry=False)
+                _notify(
+                    tasks,
+                    order_success(
+                        payload.strategy_id,
+                        payload.symbol,
+                        payload.action,
+                        size_quote,
+                        "filled",
+                        venue=venue,
+                    ),
+                )
+                return {"venue": deployment.venue, "status": "filled"}
+            if timed_out and attempt == 1:
+                continue
+            if timed_out:
+                settle(payload.client_order_id, deployment.venue, retry=True)
+                _notify(
+                    tasks,
+                    order_not_sent(
+                        payload.strategy_id,
+                        payload.symbol,
+                        payload.action,
+                        size_quote,
+                        "order result unknown",
+                        venue=venue,
+                    ),
+                )
+                return {"venue": deployment.venue, "status": "not_sent"}
+            settle(payload.client_order_id, deployment.venue, retry=False)
+            _notify(tasks, order_failed(payload.strategy_id, text, venue=venue))
+            return {"venue": deployment.venue, "status": "order_failed"}
+    if result is None:
+        return {"venue": deployment.venue, "status": "not_sent"}
     if result.follow_up is not None:
         _notify(
             None,
