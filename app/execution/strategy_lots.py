@@ -60,10 +60,12 @@ def note_fill(
             updated = Decimal("0")
         save_strategy_lot(connection, venue, strategy_id, updated)
         save_applied_fill(connection, venue, order_key, filled)
-        if delta > 0 and closing:
-            record_close_gap(connection, venue, strategy_id, delta)
-        elif delta > 0:
-            record_open_gap(connection, venue, strategy_id, delta)
+        # 約定に既にある分は、初回の記録でまた足さない。
+        add = _outside_ledger(connection, venue, order_key, filled, delta)
+        if add > 0 and closing:
+            record_close_gap(connection, venue, strategy_id, add)
+        elif add > 0:
+            record_open_gap(connection, venue, strategy_id, add)
         if venue == "mexc_spot":
             if updated <= 0:
                 delete_spot_meta(connection, strategy_id)
@@ -190,6 +192,30 @@ def sized_close(venue: str, strategy_id: str, own: Decimal, account: Decimal | N
             return own
         return account
     return attributable(own, others, account)
+
+
+def _outside_ledger(connection, venue: str, order_key: str, filled: Decimal, delta: Decimal) -> Decimal:
+    if delta <= 0:
+        return Decimal("0")
+    row = connection.execute(
+        """
+        SELECT COALESCE(SUM(quantity), 0)
+        FROM fills
+        WHERE venue = %(venue)s
+          AND (
+            exchange_client_order_id = %(order_key)s
+            OR client_order_id = %(order_key)s
+          )
+        """,
+        {"venue": venue, "order_key": order_key},
+    ).fetchone()
+    covered = row[0] if isinstance(row[0], Decimal) else Decimal(str(row[0]))
+    fresh = filled - covered
+    if fresh < 0:
+        fresh = Decimal("0")
+    if delta < fresh:
+        return delta
+    return fresh
 
 
 def record_close_gap(connection, venue: str, strategy_id: str, delta: Decimal) -> None:
