@@ -208,8 +208,10 @@ def arcus_order(
         strategy = load_strategies()[body.strategy_id]
     except KeyError:
         raise HTTPException(status_code=404, detail="strategy is unavailable") from None
-    if strategy.venue != "arcus":
+    matched = [item for item in strategy.deployments if item.enabled and item.venue == "arcus"]
+    if len(matched) != 1:
         raise HTTPException(status_code=404, detail="strategy is unavailable")
+    strategy = strategy.bound(matched[0])
     _refuse_blocked_order(strategy, body.action)
     return _accept_then(
         strategy,
