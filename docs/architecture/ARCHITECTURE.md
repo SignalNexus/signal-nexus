@@ -162,6 +162,8 @@ The pin job stops when `core-pin`, `uses`, and `core_sha` are not the same publi
 
 Discord receives an audit notification when `DISCORD_WEBHOOK_URL` is set on Render. Discord is a delivery destination. The system of record is Postgres.
 
+The virtual machine also runs an hourly futures position watch at minute 19. When `DISCORD_POSITION_WATCH_URL` is set and differs from `DISCORD_WEBHOOK_URL`, Discord receives a notice only for a position that needs attention. That notice stays outside the audit trail. Each deploy writes a set URL into the host environment and reinstalls the timer. The Product Specification defines which positions are reported.
+
 ### MEXC
 
 MEXC Spot and MEXC Futures are current order paths. Read keys and order keys are different, and spot keys are different from futures keys. The order keys are on the virtual machine.

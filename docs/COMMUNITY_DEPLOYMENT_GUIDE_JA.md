@@ -90,7 +90,7 @@ pin job は、それらが違うときに止まります。より新しい公開
 | `config/examples/strategy_results.yml.example` | `config/strategy_results.yml` |
 | `config/examples/venues.yml.example` | `config/venues.yml` |
 
-`locale.yml` は Portal の言語と時計です。`month_target.yml` は月の目標です。`ops_schedule.yml` は運用の予定です。`protective_exit.yml` は protective exit の対応です。`strategies.yml` は registry です。`strategy_results.yml` は保存したバックテストです。Backtest Comparison は `trades`、`wins`、`pnl_usdt`、`start_date`、`end_date` を必要とします。Strategy Balance は、任意の `order_quote`、`max_dd_usdt`、`dd_basis`（`month` または `profit_width`）も読みます。`order_quote` はそのテストの発注額で、10 に固定されていません。`month` が既定で、DD の合計に入ります。`profit_width` は行に出し、合計からは外します。`order_quote` が無いと、拡大した損益と DD は空です。DD には `max_dd_usdt` も必要です。`venues.yml` は runtime のカタログです。`enabled: false` の会場は、有効な会場に含まれません。
+`locale.yml` は Portal の言語と時計です。`month_target.yml` は月目標の控えです。Today は、Strategy Balance の想定月間損益を合計できるときはその合計を使い、合計できないときはこのファイルを使います。空欄の定義は、画面仕様です。`ops_schedule.yml` は運用の予定です。`protective_exit.yml` は protective exit の対応です。`strategies.yml` は registry です。`strategy_results.yml` は保存したバックテストです。Backtest Comparison は `trades`、`wins`、`pnl_usdt`、`start_date`、`end_date` を必要とします。Strategy Balance は、任意の `order_quote`、`max_dd_usdt`、`dd_basis`（`month` または `profit_width`）も読みます。`order_quote` はそのテストの発注額で、10 に固定されていません。`month` が既定で、DD の合計に入ります。`profit_width` は行に出し、合計からは外します。`order_quote` が無いと、拡大した損益と DD は空です。DD には `max_dd_usdt` も必要です。`venues.yml` は runtime のカタログです。`enabled: false` の会場は、有効な会場に含まれません。
 
 `roi_basis.yml` は任意で、この7ファイルには含まれません。ROI を会場の資金で出すときは、`config/examples/roi_basis.yml.example` を `config/roi_basis.yml` へコピーします。中身は `venue_capital` です。会場 id ごとに、含む `start`、`end`、`capital_usd` の期間を並べます。一つの会場の期間は重ねません。前の期間と重なる後の行は無視します。PnL・Vol は、約定の確定した結果を、その UTC 日付を含む会場の期間の合計で割ります。区切りは Dashboard の PnL と同じです。Strategy Balance は、会場の想定月間損益を、今日を含むその会場の期間で割ります。当たる期間が無い会場は、ROI を出しません。
 
@@ -180,6 +180,7 @@ Oracle の `ap-tokyo-1` にある `VM.Standard.E2.1.Micro` は、例として挙
 | `ANALYTICS_MEXC_FUTURES_API_KEY`、`ANALYTICS_MEXC_FUTURES_API_SECRET` | `BUILTIN_VENUES` が `mexc_futures` を含むとき |
 | Arcus の address と署名の名前 | `BUILTIN_VENUES` が `arcus` を含むとき |
 | `KILL_SWITCH` | flag を true にするときだけ。無い値は false のまま |
+| `DISCORD_POSITION_WATCH_URL` | 毎時の先物ポジション確認を Discord へ出すとき。`DISCORD_WEBHOOK_URL` とは別の値です。deploy のたびに、設定された値をホストへ書き、タイマーを入れ直します。無いときは、確認は動き、通知は出ません |
 | 発注鍵 `MEXC_API_*` と `MEXC_FUTURES_API_*` | `EXECUTION_MODE` を `live` に変更するとき。それまでは `dry_run` で、注文は出ません。最初の health の確認ではありません |
 
 名前だけで、値は書かれていません。置場はテンプレートの `deploy/target.env.example` です。

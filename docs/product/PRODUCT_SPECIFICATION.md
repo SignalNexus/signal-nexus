@@ -64,6 +64,8 @@ Performance is the Dashboard.
 - Summary metrics. Where the run stands today, the risk in open positions, and whether alerts are arriving.
 - Historical views. The same run by day, week, month, and year.
 
+The month target on Today is the sum of Strategy Balance estimated monthly PnL when that sum exists. The Screen Specification defines the file fallback and the blank state.
+
 The Dashboard reads your own operation. This document does not publish results.
 
 ### Strategy Balance
@@ -107,6 +109,10 @@ When `DISCORD_WEBHOOK_URL` is set on Render, Discord receives a copy of these au
 - Failed. The order did not go through.
 - Duplicate discarded. The same alert was dropped.
 - Position mismatch. The venue still has a position while the fill ledger is flat.
+
+## Futures position watch
+
+Once an hour, at minute 19, the virtual machine checks open futures positions rebuilt from the fill ledger. The latest non-protective alert is read from the 20 minutes after the latest `signal_received` for that strategy: a fill, an order link, or a remainder-below-step skip. An entry (`long`, `short`, or `buy`) together with a protective exit that is armed and has a stop price or a take-profit price stays quiet. A close in that window, a direction that cannot be read, a missing enabled deployment, a disabled policy, a stop that is not armed, or an armed stop with neither price is reported. Discord receives the notice only when at least one position needs attention, and only at `DISCORD_POSITION_WATCH_URL`. An identical `DISCORD_WEBHOOK_URL` leaves the notice unsent. The notice stays outside the audit trail. The check sends no order. Spot positions stay out. A lot with no strategy name stays out.
 
 ## Audit trail
 

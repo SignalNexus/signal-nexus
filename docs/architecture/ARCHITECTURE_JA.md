@@ -162,6 +162,8 @@ pin の job は、`core-pin`、`uses`、`core_sha` が同じ公開 SHA でない
 
 Render に `DISCORD_WEBHOOK_URL` があるとき、Discord は監査の通知を受け取ります。Discord は届け先です。記録の正本は Postgres です。
 
+仮想マシンは、毎時 19 分に先物ポジションの確認も動かします。`DISCORD_POSITION_WATCH_URL` が設定され、`DISCORD_WEBHOOK_URL` と違うとき、注意が必要な建玉だけを Discord へ知らせます。この知らせは監査の履歴には入りません。deploy のたびに、設定された URL をホストの環境へ書き、タイマーを入れ直します。どの建玉を知らせるかは、製品仕様が定義します。
+
 ### MEXC
 
 MEXC 現物と MEXC 先物は、いまの発注先です。読み取りキーと発注キーは別で、現物と先物も別です。発注キーは仮想マシンにあります。
