@@ -171,11 +171,15 @@ render_unit deploy/systemd/signal-nexus-analytics-api.service /etc/systemd/syste
 render_unit deploy/systemd/signal-nexus-analytics-importer.service /etc/systemd/system/signal-nexus-analytics-importer.service
 render_unit deploy/systemd/signal-nexus-render-keepalive.service /etc/systemd/system/signal-nexus-render-keepalive.service
 sudo -n cp deploy/systemd/signal-nexus-render-keepalive.timer /etc/systemd/system/
+mkdir -p "$ENV_DIRECTORY/ops"
+cp "$ROOT/app/execution/position_watch.py" "$ENV_DIRECTORY/ops/position_watch.py"
+render_unit deploy/systemd/signal-nexus-position-watch.service /etc/systemd/system/signal-nexus-position-watch.service
+sudo -n cp deploy/systemd/signal-nexus-position-watch.timer /etc/systemd/system/
 sudo -n systemctl daemon-reload
 echo "rendered unit signal-nexus-analytics-api"
 sudo -n systemctl cat signal-nexus-analytics-api
 sudo -n systemctl enable signal-nexus-analytics-api signal-nexus-analytics-importer
-sudo -n systemctl enable --now signal-nexus-render-keepalive.timer
+sudo -n systemctl enable --now signal-nexus-render-keepalive.timer signal-nexus-position-watch.timer
 sudo -n systemctl restart signal-nexus-analytics-api signal-nexus-analytics-importer
 
 ready=0

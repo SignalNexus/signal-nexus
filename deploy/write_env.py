@@ -42,6 +42,9 @@ def main() -> None:
     # Absent or any value other than true stays false, so a deploy does not leave the order API open by omission.
     flag = "true" if os.environ.get("KILL_SWITCH", "").strip() == "true" else "false"
     updated = upsert_env(updated, {"KILL_SWITCH": flag})
+    watch = os.environ.get("DISCORD_POSITION_WATCH_URL", "").strip()
+    if watch:
+        updated = upsert_env(updated, {"DISCORD_POSITION_WATCH_URL": watch})
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(updated)

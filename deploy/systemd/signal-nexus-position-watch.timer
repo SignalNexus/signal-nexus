@@ -1,0 +1,11 @@
+[Unit]
+Description=Futures position watch at minute 19 Tokyo
+
+[Timer]
+OnCalendar=*-*-* *:19:00
+AccuracySec=5s
+Persistent=true
+Unit=signal-nexus-position-watch.service
+
+[Install]
+WantedBy=timers.target

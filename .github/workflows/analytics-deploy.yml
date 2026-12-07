@@ -101,6 +101,8 @@ on:
         required: false
       POPDEX_AGENT_PRIVATE_KEY:
         required: false
+      DISCORD_POSITION_WATCH_URL:
+        required: false
       RENDER_DEPLOY_HOOK:
         required: false
       RENDER_API_KEY:
@@ -218,6 +220,7 @@ jobs:
           RISEX_API_URL: ${{ secrets.RISEX_API_URL }}
           POPDEX_ACCOUNT: ${{ secrets.POPDEX_ACCOUNT }}
           POPDEX_AGENT_PRIVATE_KEY: ${{ secrets.POPDEX_AGENT_PRIVATE_KEY }}
+          DISCORD_POSITION_WATCH_URL: ${{ secrets.DISCORD_POSITION_WATCH_URL }}
           PYTHONPATH: ${{ github.workspace }}/core
         run: |
           python3 -m deploy.write_env "$RUNNER_TEMP/analytics.env"

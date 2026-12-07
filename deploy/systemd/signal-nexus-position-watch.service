@@ -1,0 +1,15 @@
+[Unit]
+Description=Signal Nexus futures position watch
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@SERVICE_USER@
+Group=@SERVICE_USER@
+WorkingDirectory=@CORE_DIRECTORY@
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=@CORE_DIRECTORY@
+EnvironmentFile=@ENV_DIRECTORY@/analytics.env
+EnvironmentFile=-@ENV_DIRECTORY@/ops/position-watch.env
+ExecStart=@CORE_DIRECTORY@/.venv/bin/python @ENV_DIRECTORY@/ops/position_watch.py
