@@ -65,7 +65,7 @@ from app.execution.live import execute_live
 from app.execution.mexc_open_orders import open_orders_payload
 from app.execution.order_executor import public_order_error
 from app.execution.router import load_strategies
-from app.portal_data import read_month_target
+from app.portal_balance import resolve_month_target
 
 logger = logging.getLogger(__name__)
 
@@ -1439,7 +1439,7 @@ def _pnl_json(closed, now: datetime, *, forecast: bool) -> dict:
         "years": [_period_json(row) for row in periods["years"]],
     }
     if forecast:
-        body["forecast"] = _forecast_json(month_forecast(closed, now, read_month_target()))
+        body["forecast"] = _forecast_json(month_forecast(closed, now, resolve_month_target()))
     return body
 
 

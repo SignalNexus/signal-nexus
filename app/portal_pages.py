@@ -182,6 +182,7 @@ table.stick thead th {
 .today { margin-top: 18px; padding: 20px; border-color: var(--violet); }
 .today-grid, .summary, .risk, .health, .periods, .prio { display: grid; gap: 12px; }
 .today-grid, .summary, .health, .periods { grid-template-columns: 1fr 1fr; }
+.summary.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .risk { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .hero { grid-column: 1 / -1; }
 .metric span, .summary span, .health span, .periods span { display: block; color: var(--muted); font-size: 13px; }
@@ -783,7 +784,7 @@ def _strategy_summary(board: dict) -> str:
 
 def _positions(rows: list[dict] | None, now: datetime) -> tuple[str, str]:
     if rows is None:
-        return _blank_summary(("Open Positions", "Unrealized PnL")), ""
+        return _summary((("Long", "—", ""), ("Short", "—", ""), ("Unrealized PnL", "—", "")), "cols-3"), ""
     rows = _enabled_rows(rows)
     moment = now.astimezone(timezone.utc)
     total = _position_summary(positions_view(rows, moment), "USD")
@@ -1723,10 +1724,11 @@ def _position_summary(view: dict, unit: str = "USD") -> str:
     total = view["total"]
     return _summary(
         (
-            ("Open Positions", str(view["count"]), ""),
+            ("Long", str(view["long"]), ""),
+            ("Short", str(view["short"]), ""),
             ("Unrealized PnL", f"0.00 {unit}" if total == 0 else _signed(total, unit), _tone(total)),
         ),
-        "cols-2",
+        "cols-3",
     )
 
 

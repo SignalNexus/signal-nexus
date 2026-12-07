@@ -8,7 +8,7 @@ import yaml
 from app.config_dir import config_file
 from app.execution.protective_stop import StopPolicy
 from app.execution.router import Strategy, load_strategies
-from app.portal_data import venue_capital_on
+from app.portal_data import read_month_target, venue_capital_on
 from app.portal_text import english
 from app.venues import enabled_venues
 
@@ -115,6 +115,23 @@ def balance_payload(day: date | None = None) -> dict:
         if amount is not None:
             capital[venue] = float(amount)
     return {"rows": [_public_row(row) for row in rows], "capital": capital, "copy": _copy()}
+
+
+def estimated_monthly_pnl(rows: list[dict] | None = None) -> Decimal | None:
+    book = balance_rows() if rows is None else rows
+    values = [row["pnl"] for row in book if row["pnl"] is not None]
+    if not values:
+        return None
+    return sum(values, Decimal("0"))
+
+
+def resolve_month_target(rows: list[dict] | None = None, configured: Decimal | None = None) -> Decimal | None:
+    estimated = estimated_monthly_pnl(rows)
+    if estimated is not None:
+        return estimated
+    if rows is not None:
+        return configured
+    return read_month_target()
 
 
 def balance_rows(

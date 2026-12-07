@@ -419,7 +419,7 @@ def month_forecast(closed: list[ClosedTrade], now: datetime, target: Decimal | N
     elapsed = Decimal(today.day)
     days = Decimal(monthrange(today.year, today.month)[1])
     forecast = actual / elapsed * days
-    achievement = None if target is None else actual / target
+    achievement = None if target is None or target == 0 else actual / target
     remaining = None if target is None else target - actual
     return {
         "month": month_key,

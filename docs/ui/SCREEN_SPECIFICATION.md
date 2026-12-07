@@ -55,7 +55,7 @@ Displayed information.
 
 Some value labels are currently displayed in Japanese. The information described in this document corresponds to those labels.
 
-- Today. Result for the month so far, month volume, month target, progress against that target, amount still required, and the month-end projection. A fold shows one card for each venue id with `enabled: true` in `venues.yml`. MEXC Spot and MEXC Futures share one card. A disabled id is omitted.
+- Today. Result for the month so far, month volume, month target, progress against that target, amount still required, and the month-end projection. The month target is the sum of Strategy Balance estimated monthly PnL. When that sum is absent, the screen uses `month_target.yml`. When both are absent, the target, the progress, and the remaining amount are blank. A fold shows one card for each venue id with `enabled: true` in `venues.yml`. MEXC Spot and MEXC Futures share one card. A disabled id is omitted.
 - Risk Summary. Long and short open-position counts, and the unrealized result. A fold shows the same split by venue. Spot positions count as long.
 - Operations. Name, due date, and state for tasks that are upcoming or overdue.
 - System Health. Mode (`dry_run` or `live`), whether new orders are allowed, whether the aggregate is available, whether ingest is current, and the time of the latest alert.
@@ -83,7 +83,7 @@ The switch starts on Positions.
 
 Displayed information.
 
-- Positions. Count of open positions and unrealized result. Each row is one strategy and symbol: unrealized result, hold time, remaining quantity, venue, open time, and last price. Rows with no price sit at the end.
+- Positions. Long and short open-position counts, and the unrealized result. Spot positions count as long. Each venue card shows the same split. Each row is one strategy and symbol: unrealized result, hold time, remaining quantity, venue, open time, and last price. Rows with no price sit at the end.
 - Trades. Fills already booked: time, strategy, venue, symbol, side, quote received, quote spent, and quantity. The summary counts today's fills and unclassified rows.
 - Open Orders. Orders still open when the screen was opened: remaining quantity, age, strategy, symbol, side, price, order type, and original quantity. The screen says the list is not stored. Spot counts buys and sells. Futures counts shorts and covers. Arcus and Lighter count longs and shorts. The grid lists only venue ids with `enabled: true`.
 - Balances. For each currency: total, available, and amount locked in orders. The summary reads the USDT total, what is available, what is in orders, and how many coins are listed. Arcus and Lighter show equity, available balance, margin, and the open-position count. Lighter's amounts use its quote.
