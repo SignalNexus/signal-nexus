@@ -79,10 +79,17 @@ def live_result(payload: dict, *, with_quote: bool) -> LiveResult:
     realized = None
     if raw_realized not in (None, ""):
         realized = Decimal(str(raw_realized))
+    status = str(payload.get("status") or "order_failed")
+    reason = str(payload.get("reason") or "")
+    if status == "order_failed":
+        from app.execution.contract import order_failure_reason, venue_reject_parts
+
+        code, message = venue_reject_parts(payload)
+        reason = order_failure_reason(reason or code, message)
     return LiveResult(
-        str(payload.get("status") or "order_failed"),
+        status,
         bool(payload.get("sent")),
-        str(payload.get("reason") or ""),
+        reason,
         resend_skipped=resend_skipped,
         average=average,
         realized=realized,

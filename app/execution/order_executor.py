@@ -214,11 +214,25 @@ def base_fee_of(trade: dict, base: str) -> float | None:
 
 
 def public_order_error(exc: Exception) -> str:
-    text = str(exc)
-    lowered = text.lower()
-    if "secret" in lowered or "apikey" in lowered or "api_key" in lowered:
-        return "order failed"
-    return text[:300]
+    from app.execution.contract import order_failure_reason
+
+    text = order_failure_reason(str(exc), _exception_detail(exc))
+    return text or "order failed"
+
+
+def _exception_detail(exc: Exception) -> str:
+    parts: list[str] = []
+    for name in ("detail", "body", "message"):
+        value = getattr(exc, name, None)
+        if isinstance(value, (bytes, bytearray)):
+            value = value.decode("utf-8", "replace")
+        if isinstance(value, str) and value.strip():
+            parts.append(value)
+    response = getattr(exc, "response", None)
+    text = getattr(response, "text", None)
+    if isinstance(text, str) and text.strip():
+        parts.append(text)
+    return " ".join(parts)
 
 
 def top_of_book(exchange, symbol: str) -> tuple[float | None, float | None]:

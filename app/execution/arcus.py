@@ -548,22 +548,23 @@ class ArcusClient:
             },
         )
         if status not in (200, 202) or not isinstance(accepted, dict) or accepted.get("status") == "REJECTED":
-            reason = ""
-            if isinstance(accepted, dict):
-                reason = str(accepted.get("rejectReason") or accepted.get("error") or accepted.get("code") or "")
-            detail = f"{status} {reason}".strip()
-            raise ArcusError(f"arcus leverage was not accepted {detail}".rstrip())
+            raise ArcusError(f"arcus leverage was not accepted {_reject_reason(status, accepted)}".rstrip())
 
     def _read(self, order_id: str) -> dict:
         url = f"{self.base}/v1/order/{order_id}?{urlencode({'address': self.address, 'accountIndex': ACCOUNT_INDEX})}"
         headers = {"X-API-Key": self.public}
+        status, payload = 0, None
         for attempt in range(5):
             status, payload = self.transport("GET", url, None, headers)
             if status == 200 and isinstance(payload, dict):
                 return payload
             if attempt < 4:
                 time.sleep(0.25)
-        raise ArcusError("order status unavailable")
+        from app.execution.contract import ORDER_STATUS_UNAVAILABLE, order_failure_reason, venue_reject_parts
+
+        code, message = venue_reject_parts(payload)
+        extra = " ".join(part for part in (str(status) if status else "", code, message) if part)
+        raise ArcusError(order_failure_reason(ORDER_STATUS_UNAVAILABLE, extra))
 
     def _market(self, name: str) -> dict:
         status, payload = self.transport("GET", f"{self.base}/v1/markets?market={name}", None, None)
@@ -602,14 +603,16 @@ class ArcusClient:
 
 
 def _reject_reason(status: int, accepted) -> str:
-    token = ""
-    if isinstance(accepted, dict):
-        for key in ("errorType", "rejectReason", "code"):
-            value = accepted.get(key)
-            if isinstance(value, str) and value and len(value) <= 40 and value.replace("_", "").isalnum():
-                token = value
-                break
-    return f"{status} {token}".strip()
+    from app.execution.contract import order_failure_reason, venue_reject_parts
+
+    code, message = venue_reject_parts(accepted)
+    text = order_failure_reason(code, message)
+    prefix = str(status)
+    if not text:
+        return prefix
+    if text == prefix or text.startswith(prefix + " "):
+        return text[:300]
+    return f"{prefix} {text}"[:300]
 
 
 def _level(value) -> Decimal | None:
