@@ -95,8 +95,41 @@ def note_fill(
                 delete_spot_meta(connection, strategy_id)
             elif symbol and bought_at_ms is not None and current <= 0:
                 save_spot_meta(connection, strategy_id, symbol, bought_at_ms)
+        # 価格が無い新規は、取り込み済みの約定でストップを有効にする。
+        if not closing and (fill_price is None or fill_price <= 0):
+            found = _stored_fill_price(connection, venue, order_key)
+            if found is not None and found > 0:
+                fill_price = found
+                protect = True
         _sync_stop(connection, venue, strategy_id, updated, closing, filled=delta, fill_price=fill_price, protect=protect)
     return updated
+
+
+def _stored_fill_price(connection, venue: str, order_key: str) -> Decimal | None:
+    if not order_key:
+        return None
+    connection.execute("SAVEPOINT stored_fill_price")
+    try:
+        row = connection.execute(
+            """
+            SELECT CASE WHEN SUM(quantity) > 0
+                THEN SUM(fill_price * quantity) / SUM(quantity)
+                ELSE NULL END
+            FROM fills
+            WHERE venue = %(venue)s
+              AND exchange_client_order_id = %(order_key)s
+              AND fill_price > 0
+              AND quantity > 0
+            """,
+            {"venue": venue, "order_key": order_key},
+        ).fetchone()
+        connection.execute("RELEASE SAVEPOINT stored_fill_price")
+    except Exception:
+        connection.execute("ROLLBACK TO SAVEPOINT stored_fill_price")
+        return None
+    if row is None or row[0] is None:
+        return None
+    return Decimal(row[0])
 
 
 def set_quantity(venue: str, strategy_id: str, quantity: Decimal) -> None:
