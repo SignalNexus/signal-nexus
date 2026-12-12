@@ -12,7 +12,7 @@ from threading import Lock, Thread
 
 import httpx
 import psycopg
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.analytics.report import (
@@ -170,6 +170,46 @@ def append_audit(
         _store_audit(body)
     except Exception:
         raise HTTPException(status_code=500, detail="audit was not stored") from None
+    return {"status": "ok"}
+
+
+@app.get("/api/research-flag")
+def research_flag(authorization: str | None = Header(default=None)) -> dict[str, bool]:
+    _require_secret(authorization)
+    try:
+        with _connect() as connection:
+            row = connection.execute("SELECT enabled FROM rp_control").fetchone()
+    except Exception:
+        raise HTTPException(status_code=503, detail="research flag was not read") from None
+    if row is not None and row[0] is True:
+        return {"enabled": True}
+    return {"enabled": False}
+
+
+@app.post("/api/research-signals")
+async def research_signals(
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
+    from app.execution.protective_journal import enabled as research_enabled
+    from app.execution.signal_journal import contains_secret, store_receipt
+
+    _require_secret(authorization)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=422, detail="secret is not stored") from None
+    if not isinstance(body, dict) or contains_secret(body):
+        raise HTTPException(status_code=422, detail="secret is not stored")
+    if not research_enabled():
+        return Response(status_code=204)
+    try:
+        with _connect() as connection:
+            store_receipt(connection, body)
+            if not getattr(connection, "autocommit", False):
+                connection.commit()
+    except Exception:
+        raise HTTPException(status_code=500, detail="signal journal was not stored") from None
     return {"status": "ok"}
 
 
@@ -498,6 +538,10 @@ async def _lifespan(_app):
         Thread(target=_sync_lots_forever, daemon=True).start()
         Thread(target=_watch_position_gaps_forever, daemon=True).start()
         Thread(target=_import_venue_fills_forever, daemon=True).start()
+        from app.execution.strategy_lots import connect as lots_connect
+        from app.execution.protective_journal import watch_flag
+
+        Thread(target=lambda: watch_flag(time.sleep, lots_connect), daemon=True).start()
         if os.environ.get("PROTECTIVE_STOP_WATCH", "1") != "0":
             from app.execution.protective_stop import watch_forever
 

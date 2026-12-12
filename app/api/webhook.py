@@ -376,6 +376,24 @@ def _accepted(targets: tuple[Deployment, ...], chosen: list[Deployment]) -> dict
     }
 
 
+def _offer_receipt(receipt: dict) -> None:
+    from app.execution.signal_journal import enabled, offer
+
+    if not enabled():
+        return
+    try:
+        offer(receipt)
+    except Exception:
+        return
+
+
+def _receipt(body: dict, outcome: str, **extra: object) -> dict:
+    stored = {key: value for key, value in body.items() if key != "secret"}
+    receipt = {"outcome": outcome, "body": stored}
+    receipt.update(extra)
+    return receipt
+
+
 @router.post("/webhook")
 async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str, object]:
     try:
@@ -389,49 +407,72 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
         not isinstance(provided_secret, str) or not webhook_secret_matches(provided_secret)
     ):
         raise HTTPException(status_code=401, detail="unauthorized")
-    if "size" in body:
-        return _reject(tasks, body, "size is not accepted", "size is not accepted")
-    if "size_quote" in body:
-        return _reject(tasks, body, "size_quote is not accepted", "size_quote is not accepted")
+    receipt: dict = {}
     try:
-        payload = WebhookPayload.model_validate(body)
-    except ValidationError as exc:
-        return _reject(tasks, body, _validation_reason(exc), _public_validation_errors(exc))
-    if not bar_time_within_window(_parse_time(payload.bar_time, "bar_time")):
-        return _reject(
-            tasks,
-            body,
-            "bar_time is outside the accepted window",
-            "bar_time is outside the accepted window",
-        )
-    try:
-        strategy = route(payload.strategy_id, payload.symbol)
-    except RegistryRejection as exc:
-        return _reject(tasks, body, exc.reason, exc.reason)
-    blocked = rejection_reason(strategy, payload.action)
-    if blocked is not None:
-        return _reject(tasks, body, blocked, blocked)
-    targets = targets_for(strategy, payload.action)
-    runnable = claim(payload.client_order_id, [deployment.venue for deployment in targets])
-    chosen = [deployment for deployment in targets if deployment.venue in runnable]
-    if not chosen:
-        tasks.add_task(
-            send_audit,
-            duplicate_discarded(
-                payload.strategy_id,
-                payload.symbol,
-                payload.action,
-                targets[0].size_quote,
-                venue=targets[0].venue if len(targets) == 1 else None,
-            ),
-        )
-        return {"status": "duplicate"}
-    # 一通の会場は同時に出す。監査が揃うまで受付は返さない。
-    rows = _run_chosen(payload, strategy, chosen)
-    if len(targets) == 1:
+        if "size" in body:
+            receipt = _receipt(body, "rejected", reject_reason="size is not accepted")
+            return _reject(tasks, body, "size is not accepted", "size is not accepted")
+        if "size_quote" in body:
+            receipt = _receipt(body, "rejected", reject_reason="size_quote is not accepted")
+            return _reject(tasks, body, "size_quote is not accepted", "size_quote is not accepted")
+        try:
+            payload = WebhookPayload.model_validate(body)
+        except ValidationError as exc:
+            receipt = _receipt(body, "rejected", reject_reason=_validation_reason(exc))
+            return _reject(tasks, body, _validation_reason(exc), _public_validation_errors(exc))
+        if not bar_time_within_window(_parse_time(payload.bar_time, "bar_time")):
+            receipt = _receipt(body, "rejected", reject_reason="bar_time is outside the accepted window")
+            return _reject(
+                tasks,
+                body,
+                "bar_time is outside the accepted window",
+                "bar_time is outside the accepted window",
+            )
+        try:
+            strategy = route(payload.strategy_id, payload.symbol)
+        except RegistryRejection as exc:
+            receipt = _receipt(body, "rejected", reject_reason=exc.reason)
+            return _reject(tasks, body, exc.reason, exc.reason)
+        blocked = rejection_reason(strategy, payload.action)
+        if blocked is not None:
+            receipt = _receipt(body, "rejected", reject_reason=blocked)
+            return _reject(tasks, body, blocked, blocked)
+        targets = targets_for(strategy, payload.action)
+        runnable = claim(payload.client_order_id, [deployment.venue for deployment in targets])
+        chosen = [deployment for deployment in targets if deployment.venue in runnable]
+        fields = {
+            "strategy_id": payload.strategy_id,
+            "symbol": payload.symbol,
+            "action": payload.action,
+            "bar_time": payload.bar_time,
+            "exit_bar_close": payload.exit_bar_close,
+            "client_order_id": payload.client_order_id,
+            "execution_mode": execution_mode(),
+            "kill_switch": kill_switch_enabled(),
+        }
+        if not chosen:
+            receipt = _receipt(body, "duplicate", **fields)
+            tasks.add_task(
+                send_audit,
+                duplicate_discarded(
+                    payload.strategy_id,
+                    payload.symbol,
+                    payload.action,
+                    targets[0].size_quote,
+                    venue=targets[0].venue if len(targets) == 1 else None,
+                ),
+            )
+            return {"status": "duplicate"}
+        # 一通の会場は同時に出す。監査が揃うまで受付は返さない。
+        rows = _run_chosen(payload, strategy, chosen)
+        receipt = _receipt(body, "accepted", **fields)
+        if len(targets) == 1:
+            if execution_mode() == "live" and not kill_switch_enabled():
+                return {"status": "accepted"}
+            return {"status": rows[0]["status"]}
         if execution_mode() == "live" and not kill_switch_enabled():
-            return {"status": "accepted"}
-        return {"status": rows[0]["status"]}
-    if execution_mode() == "live" and not kill_switch_enabled():
-        return _accepted(targets, chosen)
-    return {"status": _overall(rows), "venues": rows}
+            return _accepted(targets, chosen)
+        return {"status": _overall(rows), "venues": rows}
+    finally:
+        if receipt:
+            _offer_receipt(receipt)

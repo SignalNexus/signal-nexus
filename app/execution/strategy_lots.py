@@ -62,6 +62,41 @@ def note_fill(
 ) -> Decimal:
     if filled < 0:
         filled = Decimal("0")
+    from app.execution.protective_journal import drop_pending, flush_after_commit
+
+    finished = False
+    try:
+        updated = _note_fill_locked(
+            venue,
+            order_key,
+            strategy_id,
+            closing,
+            filled,
+            symbol=symbol,
+            bought_at_ms=bought_at_ms,
+            fill_price=fill_price,
+            protect=protect,
+        )
+        finished = True
+    finally:
+        if not finished:
+            drop_pending()
+    flush_after_commit()
+    return updated
+
+
+def _note_fill_locked(
+    venue: str,
+    order_key: str,
+    strategy_id: str,
+    closing: bool,
+    filled: Decimal,
+    *,
+    symbol: str | None,
+    bought_at_ms: int | None,
+    fill_price: Decimal | None,
+    protect: bool,
+) -> Decimal:
     with _use() as connection:
         from app.analytics.schema import (
             create_schema,
@@ -101,7 +136,13 @@ def note_fill(
             if found is not None and found > 0:
                 fill_price = found
                 protect = True
-        _sync_stop(connection, venue, strategy_id, updated, closing, filled=delta, fill_price=fill_price, protect=protect)
+        from app.execution.protective_journal import bind_entry_order_key, reset_entry_order_key
+
+        token = bind_entry_order_key(order_key)
+        try:
+            _sync_stop(connection, venue, strategy_id, updated, closing, filled=delta, fill_price=fill_price, protect=protect)
+        finally:
+            reset_entry_order_key(token)
     return updated
 
 
@@ -754,6 +795,9 @@ def _sync_arcus() -> None:
 
 
 def _sync_stop(connection, venue: str, strategy_id: str, updated: Decimal, closing: bool, *, filled: Decimal, fill_price: Decimal | None, protect: bool) -> None:
+    from app.execution.protective_journal import drop_pending_since, pending_mark
+
+    mark = pending_mark()
     try:
         connection.execute("SAVEPOINT protective_stop")
         try:
@@ -768,9 +812,11 @@ def _sync_stop(connection, venue: str, strategy_id: str, updated: Decimal, closi
                     arm_from_fill(connection, venue, strategy_id, fill_price)
         except Exception:
             connection.execute("ROLLBACK TO SAVEPOINT protective_stop")
+            drop_pending_since(mark)
             raise
         connection.execute("RELEASE SAVEPOINT protective_stop")
     except Exception as exc:
+        drop_pending_since(mark)
         logger.warning("protective stop was not updated: %s", type(exc).__name__)
 
 

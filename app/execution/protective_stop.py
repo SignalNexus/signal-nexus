@@ -225,6 +225,16 @@ def stop_is_active(connection, venue: str, strategy_id: str) -> bool:
     return row is not None and row[0] in ("armed", "triggering")
 
 
+def _policy_source(strategy, deployment) -> str:
+    if deployment.protective_exit is not None:
+        return "deployment"
+    if strategy.protective_exit is not None:
+        return "strategy"
+    if load_exit_defaults().venue_policy(deployment.venue) is not None:
+        return "venue_default"
+    return "global_default"
+
+
 def arm_from_fill(connection, venue: str, strategy_id: str, fill_price: Decimal) -> None:
     from app.execution.router import RegistryRejection, load_strategies
 
@@ -255,7 +265,7 @@ def arm_from_fill(connection, venue: str, strategy_id: str, fill_price: Decimal)
     if stop is None and target is None:
         return
     now = datetime.now(timezone.utc)
-    connection.execute(
+    written = connection.execute(
         """
         INSERT INTO strategy_stops (
             venue, strategy_id, symbol, side, entry_price, stop_price, take_profit_price,
@@ -298,16 +308,54 @@ def arm_from_fill(connection, venue: str, strategy_id: str, fill_price: Decimal)
             "armed_at": now,
         },
     )
+    if getattr(written, "rowcount", 0) != 1:
+        return
+    from app.execution.protective_journal import entry_order_key, remember
+
+    remember(
+        {
+            "event_type": "armed",
+            "cause": "entry_fill",
+            "recorded_at": now,
+            "venue": venue,
+            "strategy_id": strategy_id,
+            "symbol": strategy.symbol,
+            "side": strategy.side,
+            "policy_source": _policy_source(strategy, deployment),
+            "entry_price": fill_price,
+            "entry_order_key": entry_order_key() or venue,
+            "loss_pct": policy.loss_pct,
+            "profit_pct": policy.profit_pct,
+            "stop_price": stop,
+            "take_profit_price": target,
+        }
+    )
 
 
-def cancel_armed(connection, venue: str, strategy_id: str) -> None:
-    connection.execute(
+def cancel_armed(connection, venue: str, strategy_id: str, cause: str = "position_closed") -> None:
+    now = datetime.now(timezone.utc)
+    written = connection.execute(
         """
         UPDATE strategy_stops
         SET status = 'cancelled', closed_at = %(now)s
         WHERE venue = %(venue)s AND strategy_id = %(strategy_id)s AND status = 'armed'
         """,
-        {"venue": venue, "strategy_id": strategy_id, "now": datetime.now(timezone.utc)},
+        {"venue": venue, "strategy_id": strategy_id, "now": now},
+    )
+    if getattr(written, "rowcount", 0) != 1:
+        return
+    from app.execution.protective_journal import remember
+
+    remember(
+        {
+            "event_type": "cancelled",
+            "cause": cause,
+            "recorded_at": now,
+            "venue": venue,
+            "strategy_id": strategy_id,
+            "symbol": "",
+            "side": "long",
+        }
     )
 
 
@@ -523,6 +571,27 @@ def _evaluate_row(connection, row: StopRow, marks, kill: bool, submit, forward) 
     if claimed.rowcount != 1:
         return None
     _commit(connection)
+    from app.execution.protective_journal import remember
+
+    remember(
+        {
+            "event_type": "triggered",
+            "recorded_at": now,
+            "venue": row.venue,
+            "strategy_id": row.strategy_id,
+            "symbol": row.symbol,
+            "side": row.side,
+            "trigger": trigger,
+            "trigger_level": level,
+            "mark_price": mark,
+            "mark_source": row.venue,
+            "mark_fetched_at": now,
+            "exit_client_order_id": client_order_id,
+            "exit_action": exit_action(strategy.bound(deployment)),
+            "attempt_count": row.attempt_count + 1,
+            "kill_switch": kill,
+        }
+    )
     bound = strategy.bound(deployment)
     action = exit_action(bound)
     before = _lot(connection, row)
@@ -700,7 +769,7 @@ def _lot(connection, row: StopRow) -> Decimal:
     return load_strategy_lots(connection, row.venue).get(row.strategy_id, Decimal("0"))
 
 
-def _set_status(connection, row: StopRow, status: str, *, unconfirmed: bool = False) -> None:
+def _set_status(connection, row: StopRow, status: str, *, unconfirmed: bool = False, cause: str | None = None) -> None:
     closed_at = datetime.now(timezone.utc) if status in ("closed", "cancelled") else None
     connection.execute(
         """
@@ -721,21 +790,50 @@ def _set_status(connection, row: StopRow, status: str, *, unconfirmed: bool = Fa
         },
     )
     _commit(connection)
+    from app.execution.protective_journal import remember
+
+    if status == "armed":
+        event_type = "rearmed"
+        event_cause = cause or "order_failed"
+    elif status == "cancelled":
+        event_type = "cancelled"
+        event_cause = cause or "position_closed"
+    else:
+        event_type = "closed"
+        event_cause = cause
+    remember(
+        {
+            "event_type": event_type,
+            "cause": event_cause,
+            "recorded_at": datetime.now(timezone.utc),
+            "venue": row.venue,
+            "strategy_id": row.strategy_id,
+            "symbol": row.symbol,
+            "side": row.side,
+        }
+    )
 
 
 def _cycle_once() -> None:
     from app.analytics.schema import create_schema
     from app.execution.strategy_lots import connect
 
+    from app.execution.protective_journal import drop_pending, flush_after_commit
+
     connection = connect()
     if connection is None:
         return
+    committed = False
     try:
         create_schema(connection)
         cycle(connection)
         _commit(connection)
+        committed = True
     finally:
         connection.close()
+        if not committed:
+            drop_pending()
+    flush_after_commit()
 
 
 def _commit(connection) -> None:

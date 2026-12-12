@@ -31,6 +31,9 @@ async def lifespan(_app: FastAPI):
     require_secret_strength("WEBHOOK_SECRET", "ANALYTICS_API_SECRET")
     max_bar_age_seconds()
     load_ports()
+    from app.execution.signal_journal import start_background
+
+    start_background()
     if execution_mode() == "live":
         Thread(target=preload_positions, daemon=True).start()
     yield
