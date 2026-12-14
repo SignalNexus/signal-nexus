@@ -22,6 +22,8 @@ _queue: queue.Queue = queue.Queue(maxsize=256)
 _seq = 0
 _seq_lock = threading.Lock()
 _started = False
+_flag_client = None
+_flag_client_lock = threading.Lock()
 _APP_VERSION = "signal-nexus"
 
 
@@ -217,23 +219,34 @@ def _poll_loop() -> None:
             return
 
 
+def _research_client():
+    # 5秒ごとのフラグ取得でクライアントを作り直すと、常駐メモリが戻りません。
+    global _flag_client
+    with _flag_client_lock:
+        if _flag_client is None:
+            import httpx
+
+            _flag_client = httpx.Client(timeout=2.0)
+        return _flag_client
+
+
 def _fetch_flag():
     base = os.environ.get("ANALYTICS_API_URL", "").strip().rstrip("/")
     secret = os.environ.get("ANALYTICS_API_SECRET", "")
     if not base or not secret:
         return 0, None
-    import httpx
-
-    response = httpx.get(
+    response = _research_client().get(
         f"{base}/api/research-flag",
         headers={"Authorization": f"Bearer {secret}"},
-        timeout=2.0,
     )
     try:
-        body = response.json()
-    except Exception:
-        return response.status_code, None
-    return response.status_code, body
+        try:
+            body = response.json()
+        except Exception:
+            return response.status_code, None
+        return response.status_code, body
+    finally:
+        response.close()
 
 
 def _post_receipt(prepared: dict) -> None:
