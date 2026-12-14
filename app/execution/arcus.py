@@ -17,6 +17,7 @@ ACCOUNT_INDEX = 0
 WAIT_SECONDS = 5
 MONTH_US = 40 * 86_400 * 1_000_000
 MARKETS = {
+    "BTC/USDT": (1, "BTC-USD"),
     "ETH/USDT": (2, "ETH-USD"),
     "SOL/USDT": (3, "SOL-USD"),
     "HYPE/USDT": (6, "HYPE-USD"),
