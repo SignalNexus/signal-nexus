@@ -36,7 +36,14 @@ async def lifespan(_app: FastAPI):
     start_background()
     if execution_mode() == "live":
         Thread(target=preload_positions, daemon=True).start()
-    yield
+    from app.process_memory import start as start_memory
+    from app.process_memory import stop as stop_memory
+
+    start_memory()
+    try:
+        yield
+    finally:
+        stop_memory()
 
 
 app = FastAPI(title="Signal Nexus", lifespan=lifespan, **fastapi_doc_kwargs())
