@@ -173,7 +173,52 @@ def _stored_fill_price(connection, venue: str, order_key: str) -> Decimal | None
     return Decimal(row[0])
 
 
+def _registered_side(strategy_id: str) -> str:
+    try:
+        from app.execution.router import load_strategies
+
+        strategy = load_strategies().get(strategy_id)
+    except Exception:
+        return ""
+    if strategy is None:
+        return ""
+    return str(strategy.side or "")
+
+
+def _ledger_still_open(venue: str, strategy_id: str) -> bool:
+    if not configured():
+        return False
+    try:
+        with connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COALESCE(SUM(CASE WHEN side = 'buy' THEN quantity ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN side = 'sell' THEN quantity ELSE 0 END), 0)
+                FROM fills
+                WHERE venue = %(venue)s AND strategy_name = %(strategy_id)s
+                """,
+                {"venue": venue, "strategy_id": strategy_id},
+            ).fetchone()
+    except Exception:
+        return True
+    if row is None:
+        return False
+    bought = Decimal(row[0] or 0)
+    sold = Decimal(row[1] or 0)
+    if bought == sold:
+        return False
+    side = _registered_side(strategy_id)
+    if side == "short":
+        return sold > bought
+    if side == "long":
+        return bought > sold
+    return bought != sold
+
+
 def set_quantity(venue: str, strategy_id: str, quantity: Decimal) -> None:
+    # 約定が建玉を示している戦略は、会場が一瞬フラットに見えても消さない。
+    if quantity <= 0 and _ledger_still_open(venue, strategy_id):
+        return
     with _use() as connection:
         from app.analytics.schema import create_schema, save_strategy_lot
 
@@ -804,7 +849,9 @@ def _sync_stop(connection, venue: str, strategy_id: str, updated: Decimal, closi
             if updated <= 0:
                 from app.execution.protective_stop import cancel_armed
 
-                cancel_armed(connection, venue, strategy_id)
+                # 数量が増減しない再処理は、有効なストップを消さない。
+                if filled > 0:
+                    cancel_armed(connection, venue, strategy_id)
             elif protect and not closing and fill_price is not None and fill_price > 0:
                 from app.execution.protective_stop import arm_from_fill, stop_is_active
 
