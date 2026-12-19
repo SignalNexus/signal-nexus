@@ -67,6 +67,53 @@ def _presented_secret(authorization: str | None) -> str:
     return token.strip()
 
 
+@router.get("/api/execution-lookup")
+def execution_lookup(
+    strategy_id: str = "",
+    client_order_id: str = "",
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    if not webhook_secret_matches(_presented_secret(authorization)):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    from app.execution.durable_claim import durable_configured, lookup as durable_lookup
+
+    if durable_configured():
+        return durable_lookup(strategy_id, client_order_id)
+    from app.execution.delivery_store import lookup
+    from app.execution.strategy_lots import configured, load_venue
+    from app.execution.router import load_strategies
+
+    claimed = lookup(client_order_id) if client_order_id else None
+    position_open = None
+    position_known = False
+    if strategy_id:
+        try:
+            strategy = load_strategies()[strategy_id]
+        except Exception:
+            strategy = None
+        if strategy is not None and configured():
+            try:
+                quantity = load_venue(strategy.venue).get(strategy_id)
+                position_known = True
+                position_open = bool(quantity and quantity > 0)
+            except Exception:
+                position_known = False
+                position_open = None
+    return {
+        "ok": True,
+        "client_order_id": client_order_id or None,
+        "claimed": claimed is not None,
+        "claim": claimed,
+        "strategy_id": strategy_id or None,
+        "position_known": position_known,
+        "position_open": position_open,
+        "durable": False,
+        "state": "LOOKUP_UNAVAILABLE",
+        "entry_allowed": False,
+        "source": "signal_nexus_core",
+    }
+
+
 @router.post("/api/audit-copies")
 def accept_audit_copy(
     body: AuditCopyIn,
@@ -438,8 +485,34 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
             receipt = _receipt(body, "rejected", reject_reason=blocked)
             return _reject(tasks, body, blocked, blocked)
         targets = targets_for(strategy, payload.action)
+        from app.execution.durable_claim import claim as durable_claim
+        from app.execution.durable_claim import durable_configured, payload_hash, settle as durable_settle
+
+        digest = payload_hash(payload.strategy_id, payload.symbol, payload.action, payload.client_order_id)
+        durable = durable_configured()
+        if durable:
+            claimed = durable_claim(
+                client_order_id=payload.client_order_id,
+                strategy_id=payload.strategy_id,
+                execution_id=payload.strategy_id,
+                action=payload.action,
+                payload_hash=digest,
+            )
+            if claimed.get("decision") == "unavailable":
+                receipt = _receipt(body, "rejected", reject_reason="durable claim unavailable")
+                return _reject(tasks, body, "durable claim unavailable", "durable claim unavailable")
+            if claimed.get("decision") == "conflict":
+                receipt = _receipt(body, "rejected", reject_reason="client_order_id payload conflict")
+                return _reject(tasks, body, "client_order_id payload conflict", "client_order_id payload conflict")
+            if claimed.get("decision") not in {"acquired", "resume"}:
+                receipt = _receipt(body, "duplicate", strategy_id=payload.strategy_id, client_order_id=payload.client_order_id)
+                return {"status": "duplicate"}
+            chosen = list(targets)
+        else:
+            chosen = None
         runnable = claim(payload.client_order_id, [deployment.venue for deployment in targets])
-        chosen = [deployment for deployment in targets if deployment.venue in runnable]
+        if chosen is None:
+            chosen = [deployment for deployment in targets if deployment.venue in runnable]
         fields = {
             "strategy_id": payload.strategy_id,
             "symbol": payload.symbol,
@@ -450,6 +523,8 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
             "execution_mode": execution_mode(),
             "kill_switch": kill_switch_enabled(),
         }
+        if durable and chosen:
+            durable_settle(payload.client_order_id, "FORWARDED")
         if not chosen:
             receipt = _receipt(body, "duplicate", **fields)
             tasks.add_task(
@@ -465,6 +540,23 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
             return {"status": "duplicate"}
         # 一通の会場は同時に出す。監査が揃うまで受付は返さない。
         rows = _run_chosen(payload, strategy, chosen)
+        if durable:
+            statuses = {row.get("status") for row in rows}
+            if statuses <= {"filled", "dry_run"}:
+                durable_settle(payload.client_order_id, "EXECUTION_CONFIRMED")
+            elif "accepted" in statuses:
+                durable_settle(payload.client_order_id, "ACCEPTED")
+            elif statuses & {"order_failed", "not_sent", "killed", "rejected"}:
+                durable_settle(payload.client_order_id, "EXECUTION_FAILED", error_reason=",".join(sorted(statuses)))
+            else:
+                durable_settle(payload.client_order_id, "UNKNOWN", error_reason=",".join(sorted(str(item) for item in statuses)))
+        from app.execution.delivery_store import remember, lookup
+
+        prior = lookup(payload.client_order_id) or {}
+        prior["execution"] = rows
+        prior["strategy_id"] = payload.strategy_id
+        prior["action"] = payload.action
+        remember(payload.client_order_id, prior)
         receipt = _receipt(body, "accepted", **fields)
         if len(targets) == 1:
             if execution_mode() == "live" and not kill_switch_enabled():

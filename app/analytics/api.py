@@ -228,6 +228,94 @@ class ArcusOrderIn(BaseModel):
         return value
 
 
+@app.post("/api/execution-claim")
+def execution_claim(body: dict, authorization: str | None = Header(default=None)) -> dict:
+    _require_secret(authorization)
+    from app.execution.durable_claim import claim
+
+    required = ("client_order_id", "strategy_id", "execution_id", "action", "payload_hash")
+    if any(not str(body.get(key) or "").strip() for key in required):
+        raise HTTPException(status_code=400, detail="claim fields are required")
+    from app.execution.strategy_lots import configured
+
+    if not configured():
+        return {"decision": "unavailable", "claim_status": "UNKNOWN", "durable": False}
+    return claim(
+        client_order_id=str(body["client_order_id"]),
+        strategy_id=str(body["strategy_id"]),
+        execution_id=str(body["execution_id"]),
+        action=str(body["action"]),
+        payload_hash=str(body["payload_hash"]),
+    )
+
+
+@app.post("/api/execution-claim/settle")
+def execution_claim_settle(body: dict, authorization: str | None = Header(default=None)) -> dict:
+    _require_secret(authorization)
+    from app.execution.durable_claim import settle
+
+    client_order_id = str(body.get("client_order_id") or "")
+    status = str(body.get("status") or "")
+    if not client_order_id or not status:
+        raise HTTPException(status_code=400, detail="claim fields are required")
+    settle(
+        client_order_id,
+        status,
+        error_reason=str(body.get("error_reason") or ""),
+        execution_reference=str(body.get("execution_reference") or ""),
+    )
+    return {"status": "recorded"}
+
+
+@app.get("/api/execution-lookup")
+def analytics_execution_lookup(
+    strategy_id: str = "",
+    client_order_id: str = "",
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _require_secret(authorization)
+    from app.execution.durable_claim import lookup
+
+    return lookup(strategy_id, client_order_id)
+
+
+@app.get("/api/execution-unknown")
+def analytics_execution_unknown(
+    client_order_id: str = "",
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _require_secret(authorization)
+    from app.execution.claim_recovery import inspect, list_unknown
+
+    if client_order_id:
+        return inspect(client_order_id)
+    return {"ok": True, "claims": list_unknown()}
+
+
+@app.post("/api/execution-claim/resolve")
+def analytics_execution_resolve(body: dict, authorization: str | None = Header(default=None)) -> dict:
+    _require_secret(authorization)
+    from app.execution.claim_recovery import resolve
+
+    client_order_id = str(body.get("client_order_id") or "")
+    decision = str(body.get("decision") or "")
+    actor = str(body.get("actor") or "")
+    if not client_order_id or not decision or not actor:
+        raise HTTPException(status_code=400, detail="resolve fields are required")
+    result = resolve(client_order_id, decision, actor=actor, note=str(body.get("note") or ""))
+    if result.get("ok") is not True:
+        raise HTTPException(status_code=409, detail=result.get("reason") or "resolve rejected")
+    return result
+
+
+@app.get("/api/execution-monitor")
+def analytics_execution_monitor(authorization: str | None = Header(default=None)) -> dict:
+    _require_secret(authorization)
+    from app.execution.claim_recovery import monitor
+
+    return monitor()
+
+
 @app.post("/api/arcus/leverage")
 def arcus_leverage(authorization: str | None = Header(default=None)) -> dict[str, str]:
     _require_secret(authorization)
