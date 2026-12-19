@@ -204,6 +204,21 @@ def _strategy_label(body: dict[str, object]) -> str:
     return ""
 
 
+def _settle_claim(tasks, body, payload, durable_settle, status: str, error_reason: str = ""):
+    from app.execution.durable_claim import SettleError
+
+    try:
+        durable_settle(payload.client_order_id, status, error_reason=error_reason)
+        return None
+    except SettleError:
+        try:
+            durable_settle(payload.client_order_id, "UNKNOWN", error_reason="settlement failed")
+        except SettleError:
+            pass
+        _notify(tasks, order_failed(payload.strategy_id, "durable settlement failed"))
+        return JSONResponse(status_code=503, content={"detail": "durable settlement failed"})
+
+
 def _reject(
     tasks: BackgroundTasks,
     body: dict[str, object] | None,
@@ -524,7 +539,10 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
             "kill_switch": kill_switch_enabled(),
         }
         if durable and chosen:
-            durable_settle(payload.client_order_id, "FORWARDED")
+            failed = _settle_claim(tasks, body, payload, durable_settle, "FORWARDED")
+            if failed is not None:
+                receipt = _receipt(body, "rejected", reject_reason="durable settlement failed")
+                return failed
         if not chosen:
             receipt = _receipt(body, "duplicate", **fields)
             tasks.add_task(
@@ -543,13 +561,17 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
         if durable:
             statuses = {row.get("status") for row in rows}
             if statuses <= {"filled", "dry_run"}:
-                durable_settle(payload.client_order_id, "EXECUTION_CONFIRMED")
+                settle_status, settle_reason = "EXECUTION_CONFIRMED", ""
             elif "accepted" in statuses:
-                durable_settle(payload.client_order_id, "ACCEPTED")
+                settle_status, settle_reason = "ACCEPTED", ""
             elif statuses & {"order_failed", "not_sent", "killed", "rejected"}:
-                durable_settle(payload.client_order_id, "EXECUTION_FAILED", error_reason=",".join(sorted(statuses)))
+                settle_status, settle_reason = "EXECUTION_FAILED", ",".join(sorted(statuses))
             else:
-                durable_settle(payload.client_order_id, "UNKNOWN", error_reason=",".join(sorted(str(item) for item in statuses)))
+                settle_status, settle_reason = "UNKNOWN", ",".join(sorted(str(item) for item in statuses))
+            failed = _settle_claim(tasks, body, payload, durable_settle, settle_status, settle_reason)
+            if failed is not None:
+                receipt = _receipt(body, "rejected", reject_reason="durable settlement failed")
+                return failed
         from app.execution.delivery_store import remember, lookup
 
         prior = lookup(payload.client_order_id) or {}

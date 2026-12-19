@@ -258,12 +258,17 @@ def execution_claim_settle(body: dict, authorization: str | None = Header(defaul
     status = str(body.get("status") or "")
     if not client_order_id or not status:
         raise HTTPException(status_code=400, detail="claim fields are required")
-    settle(
-        client_order_id,
-        status,
-        error_reason=str(body.get("error_reason") or ""),
-        execution_reference=str(body.get("execution_reference") or ""),
-    )
+    from app.execution.durable_claim import SettleError
+
+    try:
+        settle(
+            client_order_id,
+            status,
+            error_reason=str(body.get("error_reason") or ""),
+            execution_reference=str(body.get("execution_reference") or ""),
+        )
+    except SettleError as exc:
+        raise HTTPException(status_code=503, detail="claim settlement failed") from exc
     return {"status": "recorded"}
 
 

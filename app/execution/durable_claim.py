@@ -9,6 +9,11 @@ from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
+
+class SettleError(RuntimeError):
+    """Claim settlement did not reach the durable store."""
+
+
 STATUSES = (
     "CLAIMED",
     "FORWARDED",
@@ -78,7 +83,13 @@ def settle(client_order_id: str, status: str, *, error_reason: str = "", executi
     from app.execution.strategy_lots import configured
 
     if configured():
-        _settle_db(client_order_id, status, error_reason, execution_reference)
+        try:
+            _settle_db(client_order_id, status, error_reason, execution_reference)
+        except SettleError:
+            raise
+        except Exception as exc:
+            logger.warning("persistent store failure during settle client_order_id=%s status=%s", client_order_id, status)
+            raise SettleError("claim settlement failed") from exc
         return
     if os.environ.get("ANALYTICS_API_URL", "").strip():
         _settle_remote(client_order_id, status, error_reason, execution_reference)
@@ -216,7 +227,7 @@ def _settle_db(client_order_id: str, status: str, error_reason: str, execution_r
     from app.execution.strategy_lots import connect
 
     with connect() as connection:
-        connection.execute(
+        updated = connection.execute(
             """
             UPDATE webhook_claims
             SET claim_status = %s,
@@ -228,6 +239,8 @@ def _settle_db(client_order_id: str, status: str, error_reason: str, execution_r
             (status, datetime.now(timezone.utc), error_reason, execution_reference, client_order_id),
         )
         connection.commit()
+        if updated.rowcount != 1:
+            raise SettleError("claim settlement missed the durable row")
     if status == "UNKNOWN":
         from app.execution.claim_recovery import note_unknown
 
@@ -354,7 +367,7 @@ def _settle_remote(client_order_id: str, status: str, error_reason: str, executi
     from app.execution.handoff import RemoteError, send
 
     try:
-        send(
+        payload = send(
             "POST",
             "/api/execution-claim/settle",
             {
@@ -366,8 +379,20 @@ def _settle_remote(client_order_id: str, status: str, error_reason: str, executi
             timeout=10.0,
             label="claim",
         )
-    except RemoteError:
-        return
+    except RemoteError as exc:
+        logger.warning(
+            "persistent store failure during remote settle client_order_id=%s status=%s",
+            client_order_id,
+            status,
+        )
+        raise SettleError("claim settlement failed") from exc
+    if payload.get("status") != "recorded":
+        logger.warning(
+            "remote settle was not recorded client_order_id=%s status=%s",
+            client_order_id,
+            status,
+        )
+        raise SettleError("claim settlement was not recorded")
 
 
 def _lookup_remote(strategy_id: str, client_order_id: str) -> dict:
