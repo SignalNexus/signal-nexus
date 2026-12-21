@@ -761,6 +761,14 @@ def trades(
 @app.get("/api/positions")
 def positions(authorization: str | None = Header(default=None)) -> dict:
     _require_secret(authorization)
+    # 画面を開くたびに会場価格を取り直すと、建玉の表示が10秒を超える。
+    # Dashboard と同じ直近の集計を返す。集計がまだ無いときだけ、その場で組む。
+    cached = _cached_board()
+    if cached is None:
+        cached = _load_board_snapshot()
+    rows = None if cached is None else cached.get("positions")
+    if isinstance(rows, list):
+        return {"positions": rows}
     _closed, opens = reconstruct(_load_open_fill_views())
     opens = _held_opens(opens)
     marked = mark_opens(opens, _mark_prices(opens))

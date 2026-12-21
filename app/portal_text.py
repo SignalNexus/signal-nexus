@@ -1,10 +1,14 @@
 from html import escape
 from pathlib import Path
+from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
 from app.config_dir import config_file
+
+_locale_lock = Lock()
+_locale_cache: tuple[str, int, int, dict] | None = None
 
 # Japanese wording is the source. It is used only when language is japanese.
 # When language is absent, the portal is English.
@@ -98,12 +102,25 @@ _EN = {
 
 
 def _locale_document(path: Path | None = None) -> dict:
+    global _locale_cache
     source = path or config_file("locale.yml")
+    try:
+        stat = source.stat()
+    except OSError:
+        return {}
+    key = (str(source), stat.st_mtime_ns, stat.st_size)
+    with _locale_lock:
+        cached = _locale_cache
+        if cached is not None and cached[:3] == key:
+            return cached[3]
     try:
         loaded = yaml.safe_load(source.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError):
         return {}
-    return loaded if isinstance(loaded, dict) else {}
+    document = loaded if isinstance(loaded, dict) else {}
+    with _locale_lock:
+        _locale_cache = (*key, document)
+    return document
 
 
 def portal_zone(path: Path | None = None) -> ZoneInfo:
