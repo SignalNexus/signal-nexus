@@ -354,7 +354,15 @@ class ArcusClient:
                     "filled": filled,
                     "remaining": quantity - filled,
                     "market": market,
-                    "fills": [(market_key, filled)] if filled > 0 else [],
+                    "fills": [
+                        (
+                            market_key,
+                            filled,
+                            str(market.get("orderId") or "") if isinstance(market, dict) else "",
+                        )
+                    ]
+                    if filled > 0
+                    else [],
                     "prices": [(filled, quoted)] if filled > 0 and quoted is not None else [],
                 }
 
@@ -390,7 +398,7 @@ class ArcusClient:
                 filled = Decimal(str(status.get("filledSize") or filled))
             market = None
             limit_filled = filled
-            fills = [(limit_id, limit_filled)] if limit_filled > 0 else []
+            fills = [(limit_id, limit_filled, str(placed["orderId"]))] if limit_filled > 0 else []
             prices = [(limit_filled, _quoted_price(status))] if limit_filled > 0 else []
             holder["result"] = {
                 "limit_order_id": placed["orderId"],
@@ -418,7 +426,7 @@ class ArcusClient:
                     market_key = framed_client_order_id(
                         strategy_id, client_order_id, action, "remainder", "arcus"
                     )
-                    fills.append((market_key, market_filled))
+                    fills.append((market_key, market_filled, str(market["orderId"])))
                     prices.append((market_filled, _quoted_price(market_status)))
             holder["result"] = {
                 "limit_order_id": placed["orderId"],
@@ -824,7 +832,9 @@ def _apply_lot(strategy_id: str, action: str, result: dict, client_order_id: str
             price = _combined_price(result.get("prices") or [])
             updated = Decimal("0")
             try:
-                for order_key, amount in fills:
+                for item in fills:
+                    order_key, amount = item[0], item[1]
+                    exchange_order_id = str(item[2]) if len(item) > 2 and item[2] else None
                     updated = note_fill(
                         "arcus",
                         str(order_key),
@@ -833,6 +843,7 @@ def _apply_lot(strategy_id: str, action: str, result: dict, client_order_id: str
                         amount if isinstance(amount, Decimal) else Decimal(str(amount)),
                         fill_price=None if price is None else Decimal(str(price)),
                         protect=action in ("LONG", "SHORT") and price not in (None, 0),
+                        exchange_order_id=exchange_order_id,
                     )
             except LotStoreError:
                 logger.warning("arcus lot was not stored")

@@ -1,10 +1,12 @@
 import logging
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 logger = logging.getLogger(__name__)
 SYNC_INTERVAL_SECONDS = 3600
+_STORE_ATTEMPTS = 3
 
 
 class LotStoreError(RuntimeError):
@@ -59,30 +61,44 @@ def note_fill(
     bought_at_ms: int | None = None,
     fill_price: Decimal | None = None,
     protect: bool = False,
+    exchange_order_id: str | None = None,
 ) -> Decimal:
     if filled < 0:
         filled = Decimal("0")
     from app.execution.protective_journal import drop_pending, flush_after_commit
 
-    finished = False
-    try:
-        updated = _note_fill_locked(
-            venue,
-            order_key,
-            strategy_id,
-            closing,
-            filled,
-            symbol=symbol,
-            bought_at_ms=bought_at_ms,
-            fill_price=fill_price,
-            protect=protect,
-        )
-        finished = True
-    finally:
-        if not finished:
-            drop_pending()
-    flush_after_commit()
-    return updated
+    updated = Decimal("0")
+    for attempt in range(_STORE_ATTEMPTS):
+        finished = False
+        try:
+            updated = _note_fill_locked(
+                venue,
+                order_key,
+                strategy_id,
+                closing,
+                filled,
+                symbol=symbol,
+                bought_at_ms=bought_at_ms,
+                fill_price=fill_price,
+                protect=protect,
+                exchange_order_id=exchange_order_id,
+            )
+            finished = True
+        except Exception as exc:
+            if not finished:
+                drop_pending()
+            if not _retryable_store_error(exc) or attempt == _STORE_ATTEMPTS - 1:
+                if _retryable_store_error(exc) and not isinstance(exc, LotStoreError):
+                    raise LotStoreError("position history unavailable") from None
+                raise
+            time.sleep(0.05)
+            continue
+        finally:
+            if not finished:
+                drop_pending()
+        flush_after_commit()
+        return updated
+    raise LotStoreError("position history unavailable")
 
 
 def _note_fill_locked(
@@ -96,6 +112,7 @@ def _note_fill_locked(
     bought_at_ms: int | None,
     fill_price: Decimal | None,
     protect: bool,
+    exchange_order_id: str | None = None,
 ) -> Decimal:
     with _use() as connection:
         from app.analytics.schema import (
@@ -110,17 +127,19 @@ def _note_fill_locked(
 
         create_schema(connection)
         previous = load_applied_fill(connection, venue, order_key)
-        if filled < previous:
-            filled = previous
-        delta = filled - previous
+        filled, delta, lifetime = _applied_progress(
+            connection, venue, order_key, filled, previous, exchange_order_id
+        )
         current = load_strategy_lots(connection, venue).get(strategy_id, Decimal("0"))
         updated = current - delta if closing else current + delta
         if updated <= 0:
             updated = Decimal("0")
         save_strategy_lot(connection, venue, strategy_id, updated)
-        save_applied_fill(connection, venue, order_key, filled)
+        save_applied_fill(connection, venue, order_key, lifetime)
+        if exchange_order_id and exchange_order_id != order_key:
+            save_applied_fill(connection, venue, exchange_order_id, filled)
         # 約定に既にある分は、初回の記録でまた足さない。
-        add = _outside_ledger(connection, venue, order_key, filled, delta)
+        add = _outside_ledger(connection, venue, order_key, lifetime, delta)
         if add > 0 and closing:
             record_close_gap(connection, venue, strategy_id, add)
         elif add > 0:
@@ -149,21 +168,50 @@ def _note_fill_locked(
 def _stored_fill_price(connection, venue: str, order_key: str) -> Decimal | None:
     if not order_key:
         return None
+    from app.execution.positions import parse_framed_client_order_id
+
     connection.execute("SAVEPOINT stored_fill_price")
     try:
-        row = connection.execute(
-            """
-            SELECT CASE WHEN SUM(quantity) > 0
-                THEN SUM(fill_price * quantity) / SUM(quantity)
-                ELSE NULL END
-            FROM fills
-            WHERE venue = %(venue)s
-              AND exchange_client_order_id = %(order_key)s
-              AND fill_price > 0
-              AND quantity > 0
-            """,
-            {"venue": venue, "order_key": order_key},
-        ).fetchone()
+        # 使い回す番号は生涯の平均ではなく、直近の注文の約定価格を使う。
+        if parse_framed_client_order_id(order_key) is not None:
+            row = connection.execute(
+                """
+                WITH latest AS (
+                    SELECT exchange_order_id
+                    FROM fills
+                    WHERE venue = %(venue)s
+                      AND exchange_client_order_id = %(order_key)s
+                      AND fill_price > 0
+                      AND quantity > 0
+                    ORDER BY filled_at DESC, trade_id DESC
+                    LIMIT 1
+                )
+                SELECT CASE WHEN SUM(fills.quantity) > 0
+                    THEN SUM(fills.fill_price * fills.quantity) / SUM(fills.quantity)
+                    ELSE NULL END
+                FROM fills
+                JOIN latest ON fills.exchange_order_id = latest.exchange_order_id
+                WHERE fills.venue = %(venue)s
+                  AND fills.exchange_client_order_id = %(order_key)s
+                  AND fills.fill_price > 0
+                  AND fills.quantity > 0
+                """,
+                {"venue": venue, "order_key": order_key},
+            ).fetchone()
+        else:
+            row = connection.execute(
+                """
+                SELECT CASE WHEN SUM(quantity) > 0
+                    THEN SUM(fill_price * quantity) / SUM(quantity)
+                    ELSE NULL END
+                FROM fills
+                WHERE venue = %(venue)s
+                  AND exchange_client_order_id = %(order_key)s
+                  AND fill_price > 0
+                  AND quantity > 0
+                """,
+                {"venue": venue, "order_key": order_key},
+            ).fetchone()
         connection.execute("RELEASE SAVEPOINT stored_fill_price")
     except Exception:
         connection.execute("ROLLBACK TO SAVEPOINT stored_fill_price")
@@ -171,6 +219,69 @@ def _stored_fill_price(connection, venue: str, order_key: str) -> Decimal | None
     if row is None or row[0] is None:
         return None
     return Decimal(row[0])
+
+
+def _retryable_store_error(exc: BaseException) -> bool:
+    if isinstance(exc, LotStoreError):
+        return True
+    name = type(exc).__name__
+    if name in {"OperationalError", "InterfaceError"}:
+        return True
+    text = str(exc).lower()
+    return (
+        "idle-in-transaction" in text
+        or "connection is lost" in text
+        or "connection already closed" in text
+        or "server closed the connection" in text
+    )
+
+
+def _applied_progress(
+    connection,
+    venue: str,
+    order_key: str,
+    filled: Decimal,
+    previous: Decimal,
+    exchange_order_id: str | None,
+) -> tuple[Decimal, Decimal, Decimal]:
+    from app.execution.positions import parse_framed_client_order_id
+
+    framed = parse_framed_client_order_id(order_key) is not None
+    # 使い回す番号では、今回の注文数量が過去の合計より小さくても新規として足す。
+    if framed and exchange_order_id and exchange_order_id != order_key:
+        from app.analytics.schema import load_applied_fill
+
+        order_previous = load_applied_fill(connection, venue, exchange_order_id)
+        if filled < order_previous:
+            filled = order_previous
+        delta = filled - order_previous
+        return filled, delta, previous + delta
+    if filled < previous:
+        if framed:
+            ledger = _client_fill_quantity(connection, venue, order_key)
+            filled = ledger if ledger > previous else previous
+        else:
+            filled = previous
+    delta = filled - previous
+    return filled, delta, filled
+
+
+def _client_fill_quantity(connection, venue: str, order_key: str) -> Decimal:
+    row = connection.execute(
+        """
+        SELECT COALESCE(SUM(quantity), 0)
+        FROM fills
+        WHERE venue = %(venue)s
+          AND (
+            exchange_client_order_id = %(order_key)s
+            OR client_order_id = %(order_key)s
+          )
+        """,
+        {"venue": venue, "order_key": order_key},
+    ).fetchone()
+    if row is None or row[0] is None:
+        return Decimal("0")
+    return row[0] if isinstance(row[0], Decimal) else Decimal(str(row[0]))
 
 
 def _registered_side(strategy_id: str) -> str:
@@ -219,11 +330,20 @@ def set_quantity(venue: str, strategy_id: str, quantity: Decimal) -> None:
     # 約定が建玉を示している戦略は、会場が一瞬フラットに見えても消さない。
     if quantity <= 0 and _ledger_still_open(venue, strategy_id):
         return
-    with _use() as connection:
-        from app.analytics.schema import create_schema, save_strategy_lot
+    for attempt in range(_STORE_ATTEMPTS):
+        try:
+            with _use() as connection:
+                from app.analytics.schema import create_schema, save_strategy_lot
 
-        create_schema(connection)
-        save_strategy_lot(connection, venue, strategy_id, quantity)
+                create_schema(connection)
+                save_strategy_lot(connection, venue, strategy_id, quantity)
+            return
+        except Exception as exc:
+            if not _retryable_store_error(exc) or attempt == _STORE_ATTEMPTS - 1:
+                if _retryable_store_error(exc) and not isinstance(exc, LotStoreError):
+                    raise LotStoreError("position history unavailable") from None
+                raise
+            time.sleep(0.05)
 
 
 def load_venue(venue: str) -> dict[str, Decimal]:
@@ -728,15 +848,22 @@ def sync_configured_venues() -> None:
         ("arcus", _sync_arcus),
         ("added", _sync_added),
     ):
-        try:
-            worker()
-        except Exception as exc:
-            logger.warning(
-                "strategy lots were not synced: %s %s: %s",
-                name,
-                type(exc).__name__,
-                public_order_error(exc),
-            )
+        for attempt in range(_STORE_ATTEMPTS):
+            try:
+                worker()
+                break
+            except Exception as exc:
+                if _retryable_store_error(exc) and attempt < _STORE_ATTEMPTS - 1:
+                    time.sleep(0.05)
+                    continue
+                logger.warning(
+                    "strategy lots were not synced: %s %s: %s",
+                    name,
+                    type(exc).__name__,
+                    public_order_error(exc),
+                )
+                break
+    restore_open_protection()
 
 
 def _sync_added() -> None:
@@ -864,7 +991,92 @@ def _sync_stop(connection, venue: str, strategy_id: str, updated: Decimal, closi
         connection.execute("RELEASE SAVEPOINT protective_stop")
     except Exception as exc:
         drop_pending_since(mark)
+        if _retryable_store_error(exc):
+            raise
         logger.warning("protective stop was not updated: %s", type(exc).__name__)
+
+
+def restore_open_protection() -> None:
+    # 取り込み済みの約定が建玉を示しているのに、ロットやストップが落ちていれば戻す。
+    if not configured():
+        return
+    for attempt in range(_STORE_ATTEMPTS):
+        try:
+            _restore_open_protection()
+            return
+        except Exception as exc:
+            if not _retryable_store_error(exc) or attempt == _STORE_ATTEMPTS - 1:
+                logger.warning("open protection was not restored: %s", type(exc).__name__)
+                return
+            time.sleep(0.05)
+
+
+def _restore_open_protection() -> None:
+    with connect() as connection:
+        if connection is None:
+            raise LotStoreError("position history unavailable")
+        rows = connection.execute(
+            """
+            SELECT DISTINCT venue, strategy_name
+            FROM fills
+            WHERE strategy_name <> ''
+              AND strategy_name <> '未分類'
+            """
+        ).fetchall()
+    for venue, strategy_id in rows:
+        _restore_one(str(venue or "mexc_spot"), str(strategy_id))
+
+
+def _restore_one(venue: str, strategy_id: str) -> None:
+    stored = load_venue(venue).get(strategy_id, Decimal("0"))
+    book = _position_book(venue, strategy_id)
+    if book is None:
+        return
+    target = aligned_quantity(
+        stored,
+        book.opened,
+        book.close_applied,
+        book.ingested_closes,
+        book.open_applied,
+        book.ingested_opens,
+    )
+    # ロットにだけあるクローズは戻さない。履歴が先ならロットを履歴まで上げる。
+    if target > stored:
+        set_quantity(venue, strategy_id, target)
+        stored = target
+    if stored <= 0:
+        return
+    price = _open_fill_price(venue, strategy_id)
+    if price is None or price <= 0:
+        return
+    with _use() as connection:
+        from app.execution.protective_stop import arm_from_fill, stop_is_active
+
+        if stop_is_active(connection, venue, strategy_id):
+            return
+        arm_from_fill(connection, venue, strategy_id, price)
+
+
+def _open_fill_price(venue: str, strategy_id: str) -> Decimal | None:
+    from app.analytics.report import fill_view_from_row, reconstruct
+    from app.analytics.schema import load_strategy_fills
+
+    with connect() as connection:
+        if connection is None:
+            raise LotStoreError("position history unavailable")
+        rows = load_strategy_fills(connection, venue, strategy_id)
+    fills = [fill_view_from_row(row) for row in rows]
+    _closed, opens = reconstruct(fills)
+    matched = [
+        position
+        for position in opens
+        if position.venue == venue and position.strategy_name == strategy_id
+    ]
+    quantity = sum((position.quantity for position in matched), Decimal("0"))
+    quote = sum((position.quote_spent for position in matched), Decimal("0"))
+    if quantity <= 0 or quote <= 0:
+        return None
+    return quote / quantity
 
 
 def _taker_fee() -> float:

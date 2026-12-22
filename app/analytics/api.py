@@ -587,6 +587,12 @@ def _import_venue_fills_forever() -> None:
                 _warm_stamp = None
         except Exception:
             logger.warning("venue fills were not read")
+        try:
+            from app.execution.strategy_lots import restore_open_protection
+
+            restore_open_protection()
+        except Exception:
+            logger.warning("open protection was not restored")
         time.sleep(60)
 
 
