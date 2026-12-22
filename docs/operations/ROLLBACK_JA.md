@@ -24,7 +24,7 @@
 
 環境には、最後に成功した deploy があります。
 
-1. 7つの runtime ファイル、または SHA 3つを、最後に成功した deploy へ戻します。
+1. 7つの runtime ファイル、任意の `roi_basis.yml`、または SHA 3つを、最後に成功した deploy へ戻します。
 2. `workflow_dispatch` を 1 回実行します。`DEPLOY_ANALYTICS` は `true` のままです。
 3. workflow は、失敗した実行の前に Live だった deploy へ Render のサービスを戻します。
 4. 成功確認を繰り返します。推奨 SHA は、あとの更新で確認が再び通るまで、最後に成功した値のままです。

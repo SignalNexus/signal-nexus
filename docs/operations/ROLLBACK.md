@@ -24,7 +24,7 @@ The environment has no last successful deploy.
 
 The environment has a last successful deploy.
 
-1. Return the seven runtime files, or the three SHA fields, to the last successful deploy.
+1. Return the seven runtime files, optional `roi_basis.yml`, or the three SHA fields, to the last successful deploy.
 2. Run `workflow_dispatch` once. `DEPLOY_ANALYTICS` stays `true`.
 3. The workflow rolls the Render service back to the deploy that was live before that failed run.
 4. Repeat the success checks. The recommended SHA stays the last successful value until those checks pass again on a later update.

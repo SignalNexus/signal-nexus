@@ -154,7 +154,7 @@ Linux ホストは、Analytics API、Postgres、そして MEXC と Arcus への�
 
 ### GitHub Actions
 
-呼び出し元は、`deploy` という名前の workflow を `workflow_dispatch` で始めます。その workflow は、pin した公開コアの再利用 workflow `analytics-deploy` を呼びます。ログインの前に、Render の health と SSH ホスト鍵のフィンガープリントを確認します。pin した公開コアを checkout し、呼び出し元の runtime 7ファイルをコピーし、secret のファイルをホストに書きます。
+呼び出し元は、`deploy` という名前の workflow を `workflow_dispatch` で始めます。その workflow は、pin した公開コアの再利用 workflow `analytics-deploy` を呼びます。ログインの前に、Render の health と SSH ホスト鍵のフィンガープリントを確認します。pin した公開コアを checkout し、呼び出し元の runtime 7ファイルをコピーし、任意の `roi_basis.yml` があるときはそれもコピーし、secret のファイルをホストに書きます。
 
 pin の job は、`core-pin`、`uses`、`core_sha` が同じ公開 SHA でないとき止まります。
 
@@ -187,6 +187,6 @@ Render の `GET /health` と Analytics API の `GET /health` は、それぞれ�
 
 ## 公開と非公開の境界
 
-Platform is Public. 公開リポジトリにあるのは、Webhook、発注、Analytics、ポータル、そして再利用 workflow の `analytics-deploy` と `venueadd-install` です。呼び出し元は `SignalNexus/signal-nexus-deploy` から作り、`deploy.yml`、pin、runtime 7ファイルを持ちます。
+Platform is Public. 公開リポジトリにあるのは、Webhook、発注、Analytics、ポータル、そして再利用 workflow の `analytics-deploy` と `venueadd-install` です。呼び出し元は `SignalNexus/signal-nexus-deploy` から作り、`deploy.yml`、pin、runtime 7ファイルを持ちます。任意の `roi_basis.yml` は、その七つの隣に置けます。
 
 Research is Private. 戦略をどう見つけ、どう順位を付け、なぜ公開しなかったかは、この構成には含まれません。公開リポジトリにもありません。

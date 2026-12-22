@@ -32,6 +32,8 @@ All seven must exist and be non-empty. `{}` is rejected. `confirm` validates the
 
 `venueadd/venues.yaml` is not one of the seven. Leave it `venues: []`.
 
+`roi_basis.yml` is optional and is not one of the seven. Copy it only when ROI should follow venue capital. An empty `config/roi_basis.yml` is rejected.
+
 ## 3. What waits
 
 Do not set `VENUEADD_READ_TOKEN`. Do not add a VenueAdd row. Do not set MEXC or Arcus secrets unless `BUILTIN_VENUES` will name those venues.

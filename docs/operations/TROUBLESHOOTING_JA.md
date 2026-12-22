@@ -14,6 +14,8 @@
 
 7つの live ファイルのどれかが欠けているか空だと、deploy は止まります。`{}` は拒否されます。各 example を `config/<name>` へコピーして commit します。`workflow_dispatch` の前に `confirm` を実行します。
 
+`render-build.sh` は、空の `roi_basis.yml`、不正な YAML、想定外の `config/*.yml`、隣の `ops/runtime` でも止まります。空の `roi_basis.yml` は消すか、空でない `venue_capital` を書きます。caller のファイルは `config/` に置きます。呼び出し元リポジトリの隣、または `.core` の隣に `ops/runtime` を置かないでください。
+
 ## 3. pin の不一致
 
 `core-pin`、`uses`、`core_sha` が違うと、pin の job は止まります。同じ公開 SHA を 3 か所に書いてください。
@@ -22,7 +24,7 @@
 
 Render の `GET /health` が `{"status":"ok"}` でないあいだは、`workflow_dispatch` を始めないでください。Web Service は Live であり、この呼び出し元の `main` に付き、ガイドの Build と Start のコマンドを使います。
 
-24 文字未満の設定済み secret は、処理を止めます。
+24 文字未満の設定済み secret は、処理を止めます。`WEBHOOK_SECRET` と `ANALYTICS_API_SECRET` は 24 文字以上です。それらの値は、呼び出し元リポジトリへ commit しません。
 
 ## 5. runner の Git 認証
 

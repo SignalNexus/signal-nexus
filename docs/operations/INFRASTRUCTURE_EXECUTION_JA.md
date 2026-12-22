@@ -60,7 +60,7 @@ Oracle `ap-tokyo-1` の `VM.Standard.E2.1.Micro` は、例として挙げる sha
 | `RENDER_DEPLOY_HOOK` | この Web Service の Deploy Hook URL |
 | `RENDER_API_KEY` | このサービス、その deploy、その build log を読める鍵 |
 
-別の呼び出し元から secret の値をコピーしないでください。
+別の呼び出し元から secret の値をコピーしないでください。secret の値は、この呼び出し元リポジトリへ commit しません。`ANALYTICS_API_SECRET` は 24 文字以上です。
 
 ## 5. 5つの variable
 
