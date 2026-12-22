@@ -499,6 +499,16 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
         if blocked is not None:
             receipt = _receipt(body, "rejected", reject_reason=blocked)
             return _reject(tasks, body, blocked, blocked)
+        from app.execution.entry_admission import wp9b_entry_block_reason
+        from app.execution.position_lifecycle import clear_inflight, note_inflight
+        from app.execution.wp9b_flags import is_entry, lifecycle_enabled
+
+        blocked = wp9b_entry_block_reason(strategy, payload.action)
+        if blocked is not None:
+            receipt = _receipt(body, "rejected", reject_reason=blocked)
+            return _reject(tasks, body, blocked, blocked)
+        if lifecycle_enabled() and is_entry(payload.action):
+            note_inflight(payload.strategy_id, payload.client_order_id)
         targets = targets_for(strategy, payload.action)
         from app.execution.durable_claim import claim as durable_claim
         from app.execution.durable_claim import durable_configured, payload_hash, settle as durable_settle
@@ -579,6 +589,8 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
         prior["strategy_id"] = payload.strategy_id
         prior["action"] = payload.action
         remember(payload.client_order_id, prior)
+        if lifecycle_enabled() and is_entry(payload.action):
+            clear_inflight(payload.strategy_id, payload.client_order_id)
         receipt = _receipt(body, "accepted", **fields)
         if len(targets) == 1:
             if execution_mode() == "live" and not kill_switch_enabled():
@@ -590,3 +602,12 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
     finally:
         if receipt:
             _offer_receipt(receipt)
+        try:
+            from app.execution.position_lifecycle import clear_inflight
+            from app.execution.wp9b_flags import is_entry, lifecycle_enabled
+
+            payload_obj = locals().get("payload")
+            if payload_obj is not None and lifecycle_enabled() and is_entry(payload_obj.action):
+                clear_inflight(payload_obj.strategy_id, payload_obj.client_order_id)
+        except Exception:
+            pass

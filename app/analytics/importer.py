@@ -260,16 +260,14 @@ def run_forever(run, sleeper, *, interval: timedelta = INGEST_INTERVAL, cycles: 
 
 
 def main() -> None:
-    import psycopg
-
-    from app.analytics.schema import ensure_read_indexes
+    from app.analytics.schema import ensure_read_indexes, open_connection
 
     url = os.environ["ANALYTICS_DATABASE_URL"]
-    with psycopg.connect(url) as connection:
+    with open_connection(url) as connection:
         ensure_read_indexes(connection)
 
     def run() -> None:
-        with psycopg.connect(url) as connection:
+        with open_connection(url) as connection:
             run_ingest(connection, analytics_exchange(), load_strategies())
 
     run_forever(run, time.sleep)

@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from decimal import Decimal
 
@@ -235,16 +236,57 @@ STATEMENTS = (
 )
 
 
+_RELATION = re.compile(
+    r"CREATE (?:UNIQUE )?INDEX IF NOT EXISTS ([A-Za-z_][A-Za-z0-9_]*)"
+    r"|CREATE TABLE IF NOT EXISTS ([A-Za-z_][A-Za-z0-9_]*)"
+)
+
+IDLE_TRANSACTION_LIMIT = "30s"
+
+
+def _relation_exists(connection, name: str) -> bool:
+    row = connection.execute("SELECT to_regclass(%s)", (f"public.{name}",)).fetchone()
+    return row is not None and row[0] is not None
+
+
+def _ensure_statement(connection, statement: str) -> None:
+    match = _RELATION.search(statement)
+    if match is not None and _relation_exists(connection, match.group(1) or match.group(2)):
+        return
+    connection.execute(statement)
+
+
+def limit_idle_transactions(connection) -> None:
+    connection.execute(
+        "SELECT set_config('idle_in_transaction_session_timeout', %s, false)",
+        (IDLE_TRANSACTION_LIMIT,),
+    )
+    if not getattr(connection, "autocommit", False):
+        connection.commit()
+
+
+def open_connection(url: str, **kwargs):
+    import psycopg
+
+    connection = psycopg.connect(url, **kwargs)
+    try:
+        limit_idle_transactions(connection)
+    except Exception:
+        connection.close()
+        raise
+    return connection
+
+
 def create_schema(connection) -> None:
-    # A later statement has to change this name. Repeating the DDL takes an exclusive lock and stalls the positions page.
-    ready = connection.execute("SELECT to_regclass('public.strategy_stops')").fetchone()
-    if ready is None or ready[0] is None:
+    # Repeating CREATE INDEX takes a lock and stalls the positions page. Create a relation only when it is missing.
+    if not _relation_exists(connection, "strategy_stops"):
         for statement in STATEMENTS:
-            connection.execute(statement)
-    for statement in STATEMENTS:
-        if "order_hold" in statement or "webhook_claim" in statement:
-            connection.execute(statement)
-    if connection.execute("SELECT to_regclass('public.arcus_lots')").fetchone()[0] is not None:
+            _ensure_statement(connection, statement)
+    else:
+        for statement in STATEMENTS:
+            if "order_hold" in statement or "webhook_claim" in statement:
+                _ensure_statement(connection, statement)
+    if _relation_exists(connection, "arcus_lots"):
         connection.execute(
             """
             INSERT INTO strategy_lots (venue, strategy_id, quantity)

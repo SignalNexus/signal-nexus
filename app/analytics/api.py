@@ -52,6 +52,7 @@ from app.analytics.schema import (
     load_notional_by,
     load_fills_for_names,
     ensure_read_indexes,
+    open_connection,
     load_ingest_succeeded_at,
     load_latest_signal,
     load_open_fill_keys,
@@ -457,14 +458,21 @@ def mexc_order(
 
 def _refuse_blocked_order(strategy, action: str) -> None:
     from app.core.config import kill_switch_enabled
+    from app.execution.entry_admission import WP9B_ENTRY_REASONS, wp9b_entry_block_reason
     from app.execution.router import rejection_reason
 
     reason = rejection_reason(strategy, action)
     if reason is None and kill_switch_enabled():
         reason = "KILL_SWITCH"
     if reason is None:
+        reason = wp9b_entry_block_reason(strategy, action)
+    if reason is None:
         return
-    kind = "order_not_sent" if reason in ("KILL_SWITCH", "profit lock") else "validation_rejected"
+    kind = (
+        "order_not_sent"
+        if reason in ("KILL_SWITCH", "profit lock") or reason in WP9B_ENTRY_REASONS
+        else "validation_rejected"
+    )
     try:
         _store_audit(
             AuditIn(
@@ -496,6 +504,10 @@ def _accept_then(strategy, action: str, client_order_id: str, work):
     def run() -> None:
         try:
             blocked = entry_block_reason(strategy, action)
+            if blocked is None:
+                from app.execution.entry_admission import wp9b_entry_block_reason
+
+                blocked = wp9b_entry_block_reason(strategy, action)
             if blocked:
                 result = LiveResult("not_sent", False, blocked)
             else:
@@ -925,7 +937,7 @@ def _connect():
     url = os.environ.get("ANALYTICS_DATABASE_URL", "")
     if not url:
         raise RuntimeError("analytics database is not configured")
-    return psycopg.connect(url)
+    return open_connection(url)
 
 
 def _store_audit(body: AuditIn) -> None:

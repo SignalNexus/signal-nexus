@@ -87,11 +87,33 @@ def retry_due(now: datetime, execute) -> list[str]:
             done.append(row.strategy_id)
             continue
         try:
+            from app.execution.close_lock import acquire_close_lock, release_close_lock
+            from app.execution.wp9b_flags import lifecycle_enabled
+
+            if lifecycle_enabled():
+                held = acquire_close_lock(
+                    venue=row.venue,
+                    strategy_id=row.strategy_id,
+                    symbol=row.strategy_id,
+                    owner="close_retry",
+                    snapshot_hash="",
+                    residual_quantity=format(quantity, "f"),
+                    idempotency_key=row.client_order_id,
+                )
+                if not held.get("acquired"):
+                    _schedule(row, now)
+                    continue
             result = execute(row)
         except Exception:
             logger.warning("unfinished close was not retried")
             _schedule(row, now)
             continue
+        finally:
+            from app.execution.close_lock import release_close_lock
+            from app.execution.wp9b_flags import lifecycle_enabled
+
+            if lifecycle_enabled():
+                release_close_lock(row.venue, row.strategy_id, row.strategy_id, "close_retry")
         row.attempts += 1
         row.reason = result.reason or row.reason
         if row.attempts >= 5 and "slippage" in row.reason.lower():

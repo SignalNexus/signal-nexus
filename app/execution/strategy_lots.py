@@ -43,9 +43,9 @@ def connect():
     url = os.environ.get("ANALYTICS_DATABASE_URL", "").strip()
     if not url:
         return None
-    import psycopg
+    from app.analytics.schema import open_connection
 
-    return psycopg.connect(url)
+    return open_connection(url)
 
 
 def note_fill(

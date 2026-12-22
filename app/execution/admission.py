@@ -16,4 +16,9 @@ def order_block_reason(strategy: Strategy, action: str) -> str | None:
         return "KILL_SWITCH"
     from app.execution.profit_lock import entry_block_reason
 
-    return entry_block_reason(strategy, action)
+    blocked = entry_block_reason(strategy, action)
+    if blocked is not None:
+        return blocked
+    from app.execution.entry_admission import wp9b_entry_block_reason
+
+    return wp9b_entry_block_reason(strategy, action)

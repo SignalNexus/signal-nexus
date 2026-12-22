@@ -429,6 +429,7 @@ def cycle(
         forward = forward_copy
     retire_disabled(connection)
     rows = load_active(connection)
+    _commit(connection)
     prices = fresh_marks({(row.symbol, row.venue) for row in rows}) if marks is None else marks
     events = []
     for row in rows:
@@ -460,11 +461,29 @@ def submit_close(strategy, action: str, client_order_id: str):
 
     if claim(strategy.venue, strategy.strategy_id, action, client_order_id) == "held":
         return LiveResult("not_sent", False, "order already working")
+    from app.execution.close_lock import acquire_close_lock, release_close_lock
+    from app.execution.wp9b_flags import lifecycle_enabled
+
+    if lifecycle_enabled():
+        held = acquire_close_lock(
+            venue=strategy.venue,
+            strategy_id=strategy.strategy_id,
+            symbol=strategy.symbol,
+            owner="protective_exit",
+            snapshot_hash="",
+            residual_quantity="",
+            idempotency_key=client_order_id,
+        )
+        if not held.get("acquired"):
+            return LiveResult("not_sent", False, "close lock held")
     try:
         result = _dispatch_close(strategy, action, client_order_id)
     except Exception:
         finish(strategy.venue, client_order_id, LiveResult("order_failed", True, "order result unknown"))
         raise
+    finally:
+        if lifecycle_enabled():
+            release_close_lock(strategy.venue, strategy.strategy_id, strategy.symbol, "protective_exit")
     finish(strategy.venue, client_order_id, result)
     return result
 
@@ -570,6 +589,7 @@ def _evaluate_row(connection, row: StopRow, marks, kill: bool, submit, forward) 
     )
     if claimed.rowcount != 1:
         return None
+    before = _lot(connection, row)
     _commit(connection)
     from app.execution.protective_journal import remember
 
@@ -594,7 +614,6 @@ def _evaluate_row(connection, row: StopRow, marks, kill: bool, submit, forward) 
     )
     bound = strategy.bound(deployment)
     action = exit_action(bound)
-    before = _lot(connection, row)
     try:
         with holding_exit() as box:
             result = submit(bound, action, client_order_id)

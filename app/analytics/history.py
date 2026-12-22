@@ -10,11 +10,9 @@ def read_strategy_fills(strategy_name: str, symbol: str, venue: str) -> list[Fil
     if not url:
         return None
     try:
-        import psycopg
+        from app.analytics.schema import load_fills, open_connection
 
-        from app.analytics.schema import load_fills
-
-        with psycopg.connect(url, connect_timeout=3) as connection:
+        with open_connection(url, connect_timeout=3) as connection:
             rows = load_fills(connection)
     except Exception:
         return None
