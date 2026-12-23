@@ -255,6 +255,24 @@ def _relation_exists(connection, name: str) -> bool:
     return row is not None and row[0] is not None
 
 
+def _column_exists(connection, table: str, column: str) -> bool:
+    row = connection.execute(
+        """
+        SELECT 1
+        FROM pg_catalog.pg_attribute AS att
+        JOIN pg_catalog.pg_class AS rel ON rel.oid = att.attrelid
+        JOIN pg_catalog.pg_namespace AS nsp ON nsp.oid = rel.relnamespace
+        WHERE nsp.nspname = 'public'
+          AND rel.relname = %s
+          AND att.attname = %s
+          AND att.attnum > 0
+          AND NOT att.attisdropped
+        """,
+        (table, column),
+    ).fetchone()
+    return row is not None
+
+
 def _ensure_statement(connection, statement: str) -> None:
     match = _RELATION.search(statement)
     if match is not None and _relation_exists(connection, match.group(1) or match.group(2)):
@@ -292,6 +310,13 @@ def create_schema(connection) -> None:
         for statement in STATEMENTS:
             if "order_hold" in statement or "webhook_claim" in statement:
                 _ensure_statement(connection, statement)
+        # 既存の fills には、後から足した列だけを足す。CREATE INDEX は繰り返さない。
+        if _relation_exists(connection, "fills"):
+            for column in ("strategy_version", "config_version_id"):
+                if not _column_exists(connection, "fills", column):
+                    connection.execute(
+                        f"ALTER TABLE fills ADD COLUMN IF NOT EXISTS {column} text"
+                    )
     if _relation_exists(connection, "arcus_lots"):
         connection.execute(
             """
