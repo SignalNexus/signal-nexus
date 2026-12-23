@@ -93,6 +93,12 @@ STATEMENTS = (
     ALTER TABLE fills ADD COLUMN IF NOT EXISTS venue text NOT NULL DEFAULT 'mexc_spot'
     """,
     """
+    ALTER TABLE fills ADD COLUMN IF NOT EXISTS strategy_version text
+    """,
+    """
+    ALTER TABLE fills ADD COLUMN IF NOT EXISTS config_version_id text
+    """,
+    """
     ALTER TABLE fills DROP CONSTRAINT IF EXISTS fills_venue_check
     """,
     """
@@ -444,6 +450,8 @@ def insert_fill(
     client_order_id: str | None = None,
     venue: str = "mexc_spot",
     ignore_conflict: bool = False,
+    strategy_version: str | None = None,
+    config_version_id: str | None = None,
 ) -> bool:
     statement = """
         INSERT INTO fills (
@@ -464,7 +472,9 @@ def insert_fill(
             signal_time,
             signal_price,
             client_order_id,
-            venue
+            venue,
+            strategy_version,
+            config_version_id
         )
         VALUES (
             %(trade_id)s,
@@ -484,7 +494,9 @@ def insert_fill(
             %(signal_time)s,
             %(signal_price)s,
             %(client_order_id)s,
-            %(venue)s
+            %(venue)s,
+            %(strategy_version)s,
+            %(config_version_id)s
         )
         """
     if ignore_conflict:
@@ -510,6 +522,8 @@ def insert_fill(
             "signal_price": signal_price,
             "client_order_id": client_order_id,
             "venue": venue,
+            "strategy_version": strategy_version,
+            "config_version_id": config_version_id,
         },
     )
     if ignore_conflict and fee_asset:
@@ -521,6 +535,24 @@ def insert_fill(
               AND fee_asset IS NULL
             """,
             {"trade_id": trade_id, "fee_asset": fee_asset},
+        )
+    # 再取り込みは価格や数量を書き換えない。未分類のまま残った帰属だけを後から埋める。
+    if ignore_conflict and strategy_name and strategy_name != "未分類":
+        connection.execute(
+            """
+            UPDATE fills
+            SET strategy_name = %(strategy_name)s,
+                exchange_client_order_id = COALESCE(
+                    exchange_client_order_id, %(exchange_client_order_id)s
+                )
+            WHERE trade_id = %(trade_id)s
+              AND strategy_name = '未分類'
+            """,
+            {
+                "trade_id": trade_id,
+                "strategy_name": strategy_name,
+                "exchange_client_order_id": exchange_client_order_id,
+            },
         )
     return inserted.rowcount == 1
 
@@ -635,7 +667,9 @@ _FILL_COLUMNS = """
             fill_price,
             fee_asset,
             venue,
-            exchange_client_order_id
+            exchange_client_order_id,
+            strategy_version,
+            config_version_id
 """
 
 

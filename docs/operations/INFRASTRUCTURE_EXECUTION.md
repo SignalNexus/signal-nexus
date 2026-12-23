@@ -60,7 +60,7 @@ Set these as GitHub repository secrets on this caller repository. They are requi
 | `RENDER_DEPLOY_HOOK` | The Deploy Hook URL of this Web Service |
 | `RENDER_API_KEY` | A key that can read this service, its deploys, and its build log |
 
-Do not copy secret values from another caller repository. Do not commit secret values into this caller repository. `ANALYTICS_API_SECRET` must be at least 24 characters.
+Do not copy secret values from another caller repository.
 
 ## 5. Five variables
 

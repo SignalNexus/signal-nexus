@@ -91,4 +91,7 @@ def _fill_view(row: tuple) -> FillView:
         fee_asset=row[11],
         venue=row[12] if len(row) > 12 and row[12] else "mexc_spot",
         exchange_client_order_id=row[13] if len(row) > 13 and row[13] else None,
+        record_type=__import__("app.analytics.record_type", fromlist=["classify_record_type"]).classify_record_type(row[0]),
+        strategy_version=row[14] if len(row) > 14 and row[14] else None,
+        config_version_id=row[15] if len(row) > 15 and row[15] else None,
     )

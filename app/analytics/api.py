@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.analytics.report import (
     FillView,
+    attach_live_comparison_evidence,
     attach_notional,
     attach_volumes,
     final_fill_realized,
@@ -211,6 +212,33 @@ async def research_signals(
                 connection.commit()
     except Exception:
         raise HTTPException(status_code=500, detail="signal journal was not stored") from None
+    return {"status": "ok"}
+
+
+@app.post("/api/research-signal-events")
+async def research_signal_events(
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
+    from app.execution.protective_journal import enabled as research_enabled
+    from app.execution.signal_journal import contains_secret, store_event
+
+    _require_secret(authorization)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=422, detail="secret is not stored") from None
+    if not isinstance(body, dict) or contains_secret(body):
+        raise HTTPException(status_code=422, detail="secret is not stored")
+    if not research_enabled():
+        return Response(status_code=204)
+    try:
+        with _connect() as connection:
+            store_event(connection, body)
+            if not getattr(connection, "autocommit", False):
+                connection.commit()
+    except Exception:
+        raise HTTPException(status_code=500, detail="signal event was not stored") from None
     return {"status": "ok"}
 
 
@@ -806,7 +834,7 @@ def strategies(authorization: str | None = Header(default=None)) -> dict:
     _require_secret(authorization)
     fills = _load_fill_views()
     closed, _opens = reconstruct(fills)
-    rows = attach_volumes(strategy_rows(closed), fills, by="strategy")
+    rows = attach_live_comparison_evidence(attach_volumes(strategy_rows(closed), fills, by="strategy"), fills)
     return {"strategies": [_strategy_json(row) for row in rows]}
 
 
@@ -832,7 +860,14 @@ def board(summary: bool = False, authorization: str | None = Header(default=None
         if payload is None:
             raise HTTPException(status_code=503, detail="board is warming")
         if payload.get("board_scope") == "summary":
-            raise HTTPException(status_code=503, detail="board is warming")
+            full = _cached_full_board()
+            if full is None:
+                try:
+                    full = _build_board()
+                except Exception:
+                    raise HTTPException(status_code=503, detail="board is warming") from None
+                _remember_full_board(full)
+            return _publish_board(full)
         return _publish_board(payload)
     return _publish_board(_build_board())
 
@@ -886,7 +921,7 @@ def _assemble_board(
             "spot": _volume_json(_class_fills(fills, "spot"), now),
             "futures": _volume_json(_class_fills(fills, "futures"), now),
         }
-        strategies = attach_volumes(strategy_rows(closed), fills, by="strategy")
+        strategies = attach_live_comparison_evidence(attach_volumes(strategy_rows(closed), fills, by="strategy"), fills)
         tickers = attach_volumes(ticker_rows(closed), fills, by="ticker")
     else:
         volume = _volume_json_daily(daily, now)
@@ -898,7 +933,10 @@ def _assemble_board(
             "spot": _volume_json_daily([row for row in daily if is_spot(row[1])], now),
             "futures": _volume_json_daily([row for row in daily if is_futures(row[1])], now),
         }
-        strategies = attach_notional(strategy_rows(closed), strategy_notional or {}, by="strategy")
+        strategies = attach_live_comparison_evidence(
+            attach_notional(strategy_rows(closed), strategy_notional or {}, by="strategy"),
+            fills,
+        )
         tickers = attach_notional(ticker_rows(closed), symbol_notional or {}, by="ticker")
     payload = {
         "pnl": _pnl_json(closed, now, forecast=True),
@@ -984,6 +1022,9 @@ def _fill_view(row: tuple) -> FillView:
         fee_asset=row[11],
         venue=row[12] if len(row) > 12 and row[12] else "mexc_spot",
         exchange_client_order_id=row[13] if len(row) > 13 and row[13] else None,
+        record_type=__import__("app.analytics.record_type", fromlist=["classify_record_type"]).classify_record_type(row[0]),
+        strategy_version=row[14] if len(row) > 14 and row[14] else None,
+        config_version_id=row[15] if len(row) > 15 and row[15] else None,
     )
 
 
@@ -1060,9 +1101,23 @@ def _snapshot_path() -> Path:
     return base / "signal-nexus-board.json"
 
 
+_full_board_snapshot: dict | None = None
+
+
 def _cached_board() -> dict | None:
     with _board_lock:
         return _board_snapshot
+
+
+def _cached_full_board() -> dict | None:
+    with _board_lock:
+        return _full_board_snapshot
+
+
+def _remember_full_board(payload: dict) -> None:
+    global _full_board_snapshot
+    with _board_lock:
+        _full_board_snapshot = payload
 
 
 def _remember_board(payload: dict) -> None:
@@ -1126,7 +1181,8 @@ def _remember_trades(rows: list) -> None:
 
 
 def _clear_board_cache() -> None:
-    global _board_snapshot, _trade_snapshot, _warm_stamp, _fifo_state
+    global _board_snapshot, _trade_snapshot, _warm_stamp, _fifo_state, _full_board_snapshot
+    _full_board_snapshot = None
     _warm_stamp = None
     with _fifo_lock:
         _fifo_state = None
@@ -1506,6 +1562,10 @@ def _fill_json(fill: FillView) -> dict:
         "strategy_name": fill.strategy_name,
         "fill_price": None if fill.fill_price is None else _decimal(fill.fill_price),
         "venue": fill.venue,
+        "record_type": fill.record_type,
+        "fee_aggregation_eligible": fill.record_type == "exchange_trading_fill" and bool(fill.fee_asset),
+        "fee": _decimal(fill.fee),
+        "fee_asset": fill.fee_asset,
     }
 
 
@@ -1560,7 +1620,30 @@ def _forecast_json(row: dict) -> dict:
 
 
 def _strategy_json(row: dict) -> dict:
-    return _metric_json(row, "strategy_name")
+    payload = _metric_json(row, "strategy_name")
+    payload.update(
+        {
+            "period_start": row.get("period_start"),
+            "period_end": row.get("period_end"),
+            "data_availability_start": row.get("data_availability_start"),
+            "data_availability_end": row.get("data_availability_end"),
+            "comparison_window": row.get("comparison_window") or "unknown",
+            "strategy_version": row.get("strategy_version") or "unknown",
+            "config_version_id": row.get("config_version_id") or "unknown",
+            "live_version_source": row.get("live_version_source") or "fills_have_no_version",
+            "past_fills_bound_to_current_config": False,
+            "capital_basis": row.get("capital_basis") or "unknown",
+            "funding": row.get("funding") or "unknown",
+            "slippage": row.get("slippage") or "unknown",
+            "spread": row.get("spread") or "unknown",
+            "close_cost": row.get("close_cost") or "unknown",
+            "fee_by_asset": row.get("fee_by_asset") or {},
+            "fee_fill_count_by_asset": row.get("fee_fill_count_by_asset") or {},
+            "fee_class": row.get("fee_class") or "unknown",
+            "mixed_asset_fee_sum": None,
+        }
+    )
+    return payload
 
 
 def _ticker_json(row: dict) -> dict:

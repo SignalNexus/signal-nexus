@@ -23,6 +23,9 @@ class FillView:
     fee_asset: str | None = None
     venue: str = "mexc_spot"
     exchange_client_order_id: str | None = None
+    record_type: str = "unknown"
+    strategy_version: str | None = None
+    config_version_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -81,16 +84,16 @@ class _Pending:
         if self.closed_at is None or fill.filled_at > self.closed_at:
             self.closed_at = fill.filled_at
 
-    def add(self, fill: FillView, spent: Decimal) -> None:
-        self.quantity += fill.quantity
-        self.quote_received += fill.quote_received
+    def add(self, fill: FillView, spent: Decimal, matched: Decimal, received: Decimal) -> None:
+        self.quantity += matched
+        self.quote_received += received
         self.quote_spent += spent
         self._mark_final(fill)
 
-    def cover(self, fill: FillView, entry: Decimal) -> None:
-        self.quantity += fill.quantity
+    def cover(self, fill: FillView, entry: Decimal, matched: Decimal, spent: Decimal) -> None:
+        self.quantity += matched
         self.quote_received += entry
-        self.quote_spent += fill.quote_spent
+        self.quote_spent += spent
         self._mark_final(fill)
 
 
@@ -221,7 +224,10 @@ def _reconstruct(
                 if pending is None or pending.key != key:
                     _flush(closed, pending)
                     pending = _Pending(key, symbol, strategy_name, venue)
-                pending.cover(fill, _consume(lots, fill.quantity))
+                matched = _matched(lots, fill.quantity)
+                if matched <= 0:
+                    continue
+                pending.cover(fill, _consume(lots, matched), matched, _portion(fill.quote_spent, matched, fill.quantity))
                 continue
             if fill.side == "buy":
                 net = effective_buy_quantity(fill)
@@ -232,7 +238,15 @@ def _reconstruct(
             if pending is None or pending.key != key:
                 _flush(closed, pending)
                 pending = _Pending(key, symbol, strategy_name, venue)
-            pending.add(fill, _consume(lots, fill.quantity))
+            matched = _matched(lots, fill.quantity)
+            if matched <= 0:
+                continue
+            pending.add(
+                fill,
+                _consume(lots, matched),
+                matched,
+                _portion(fill.quote_received, matched, fill.quantity),
+            )
         _flush(closed, pending)
         if lots:
             kept[(strategy_name, symbol, venue)] = (short, lots)
@@ -297,6 +311,9 @@ def fill_view_from_row(row: tuple) -> FillView:
         fee_asset=row[11],
         venue=row[12] if len(row) > 12 and row[12] else "mexc_spot",
         exchange_client_order_id=row[13] if len(row) > 13 and row[13] else None,
+        record_type=__import__("app.analytics.record_type", fromlist=["classify_record_type"]).classify_record_type(row[0]),
+        strategy_version=row[14] if len(row) > 14 and row[14] else None,
+        config_version_id=row[15] if len(row) > 15 and row[15] else None,
     )
 
 
@@ -450,6 +467,19 @@ def _flush(closed: list[ClosedTrade], pending: _Pending | None) -> None:
     )
 
 
+def _matched(lots: list[_Lot], quantity: Decimal) -> Decimal:
+    available = sum((lot.quantity for lot in lots), Decimal("0"))
+    if quantity <= available:
+        return quantity
+    return available
+
+
+def _portion(amount: Decimal, matched: Decimal, quantity: Decimal) -> Decimal:
+    if quantity <= 0 or matched == quantity:
+        return amount
+    return amount * matched / quantity
+
+
 def _consume(lots: list[_Lot], quantity: Decimal) -> Decimal:
     left = quantity
     spent = Decimal("0")
@@ -565,4 +595,68 @@ def attach_volumes(rows: list[dict], fills: list[FillView], *, by: str) -> list[
     for row in rows:
         key = (row["strategy_name"] if by == "strategy" else row["symbol"], row["venue"])
         attached.append({**row, "volume": totals.get(key, Decimal("0"))})
+    return attached
+
+
+def _stored_version(values: list[str | None]) -> tuple[str, str]:
+    known = [value for value in values if value not in (None, "", "unknown")]
+    if not values or len(known) != len(values):
+        return "unknown", "fills_have_no_version"
+    unique = set(known)
+    if len(unique) != 1:
+        return "unknown", "fills_have_mixed_versions"
+    return known[0], "stored_fill_version"
+
+
+def attach_live_comparison_evidence(rows: list[dict], fills: list[FillView]) -> list[dict]:
+    """Attach observed live period and per-asset fees. Past fills are not backfilled."""
+    grouped: dict[tuple[str, str], list[FillView]] = defaultdict(list)
+    for fill in fills:
+        name = fill.strategy_name or "未分類"
+        if name == "未分類":
+            continue
+        grouped[(name, fill.venue)].append(fill)
+    attached = []
+    for row in rows:
+        key = (row["strategy_name"], row.get("venue") or "mexc_spot")
+        items = grouped.get(key, [])
+        fee_by_asset: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+        fee_counts: dict[str, int] = defaultdict(int)
+        for fill in items:
+            asset = (fill.fee_asset or "unknown").upper()
+            fee_by_asset[asset] += fill.fee
+            fee_counts[asset] += 1
+        first = min((fill.filled_at for fill in items), default=None)
+        last = max((fill.filled_at for fill in items), default=None)
+        strategy_version, strategy_source = _stored_version([fill.strategy_version for fill in items])
+        config_version, config_source = _stored_version([fill.config_version_id for fill in items])
+        if strategy_source == "stored_fill_version" and config_source == "stored_fill_version":
+            live_version_source = "stored_fill_version"
+        elif "mixed" in strategy_source or "mixed" in config_source:
+            live_version_source = "fills_have_mixed_versions"
+        else:
+            live_version_source = "fills_have_no_version"
+        attached.append(
+            {
+                **row,
+                "period_start": None if first is None else first.astimezone(timezone.utc).date().isoformat(),
+                "period_end": None if last is None else last.astimezone(timezone.utc).date().isoformat(),
+                "data_availability_start": None if first is None else first.isoformat(),
+                "data_availability_end": None if last is None else last.isoformat(),
+                "comparison_window": "unknown",
+                "strategy_version": strategy_version,
+                "config_version_id": config_version,
+                "live_version_source": live_version_source,
+                "past_fills_bound_to_current_config": False,
+                "capital_basis": "unknown",
+                "funding": "unknown",
+                "slippage": "unknown",
+                "spread": "unknown",
+                "close_cost": "unknown",
+                "fee_by_asset": {asset: format(amount, "f") for asset, amount in sorted(fee_by_asset.items())},
+                "fee_fill_count_by_asset": dict(sorted(fee_counts.items())),
+                "fee_class": "observed" if items else "unknown",
+                "mixed_asset_fee_sum": None,
+            }
+        )
     return attached

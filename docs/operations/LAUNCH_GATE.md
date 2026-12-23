@@ -22,7 +22,7 @@ Record these from the caller repository before execution starts. A later commit 
 
 ## 2. Frozen runtime hashes
 
-Record `sha256sum` of the seven live files at the frozen commit. When `config/roi_basis.yml` is present, record that hash too. The first successful deploy matches those hashes in the deploy log and on the host.
+Record `sha256sum` of the seven live files at the frozen commit. The first successful deploy matches those hashes in the deploy log and on the host.
 
 ## 3. Launch prerequisites
 

@@ -77,6 +77,9 @@ def load_strategies(path: Path | None = None) -> dict[str, Strategy]:
     from app.execution.protective_stop import load_exit_defaults
 
     load_exit_defaults()
+    from app.execution.config_receipt import maybe_record_load
+
+    maybe_record_load(strategies, path)
     return strategies
 
 

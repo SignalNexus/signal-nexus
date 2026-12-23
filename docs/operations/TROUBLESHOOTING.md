@@ -14,8 +14,6 @@ If that line appears, the pin is older than the futures-read condition, or `BUIL
 
 The deploy stops when any of the seven live files is missing or empty. `{}` is rejected. Copy each example to `config/<name>` and commit. Run `confirm` before `workflow_dispatch`.
 
-`render-build.sh` also stops on an empty `roi_basis.yml`, invalid YAML, an unexpected `config/*.yml` name, or a sibling `ops/runtime` directory. Delete an empty `roi_basis.yml`, or write a non-empty `venue_capital` map. Keep caller files in `config/`. Do not place `ops/runtime` beside the caller repository or beside `.core`.
-
 ## 3. Pin mismatch
 
 The pin job stops when `core-pin`, `uses`, and `core_sha` differ. Write the same public SHA in all three places.
@@ -24,7 +22,7 @@ The pin job stops when `core-pin`, `uses`, and `core_sha` differ. Write the same
 
 Do not start `workflow_dispatch` while Render `GET /health` is not `{"status":"ok"}`. The Web Service must be Live, on this caller repository's `main`, with the build and start commands from the guide.
 
-A configured secret shorter than 24 characters stops the process. `WEBHOOK_SECRET` and `ANALYTICS_API_SECRET` must be at least 24 characters. Do not commit those values into the caller repository.
+A configured secret shorter than 24 characters stops the process.
 
 ## 5. Runner Git credentials
 

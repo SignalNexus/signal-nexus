@@ -18,7 +18,7 @@
 
 - ユニットテスト
 - 書き出しパスの確認。`config/`、`business/`、secret の拒否を含む
-- Actions 上の `render-build.sh`。空でない fixture 7ファイルで、sha256 を 7 行出す。fixture に空でない `roi_basis.yml` があるときは、sha256 がもう 1 行出る
+- Actions 上の `render-build.sh`。空でない fixture 7ファイルで、sha256 を 7 行出す
 - workflow の変更では、新しい `analytics-deploy.yml` をそれらのテストに照らして読むこと
 - 有料会場では、mock による port のテスト。コアの公開に、稼働中の会場は不要
 

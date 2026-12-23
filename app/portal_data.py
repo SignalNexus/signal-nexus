@@ -175,7 +175,8 @@ def _strategy_result(raw) -> dict[str, Decimal | int | str | None] | None:
     end = _as_date(raw.get("end_date"))
     if isinstance(trades, bool) or not isinstance(trades, int) or trades < 0:
         return None
-    if isinstance(wins, bool) or not isinstance(wins, int) or wins < 0:
+    wins_missing = wins in (None, "")
+    if not wins_missing and (isinstance(wins, bool) or not isinstance(wins, int) or wins < 0):
         return None
     if isinstance(pnl, bool) or not isinstance(pnl, (int, str, Decimal)):
         return None
@@ -186,15 +187,56 @@ def _strategy_result(raw) -> dict[str, Decimal | int | str | None] | None:
     except InvalidOperation:
         return None
     closes = trades
+    quote = _positive_decimal(raw.get("order_quote"))
+    capital = quote if quote is not None else ORDER_QUOTE
+    unit = raw.get("pnl_unit")
+    if unit not in ("usdt", "percent"):
+        unit = "unknown"
+    profit_factor = raw.get("profit_factor")
+    if profit_factor in (None, ""):
+        pf = None
+        pf_status = "missing"
+    else:
+        try:
+            pf = Decimal(str(profit_factor))
+            pf_status = "stored"
+        except InvalidOperation:
+            pf = None
+            pf_status = "missing"
+    reasons = []
+    if wins_missing:
+        reasons.append("missing_wins")
+    if quote is None:
+        reasons.append("order_quote_missing")
+    if pf is None:
+        reasons.append("missing_profit_factor")
+    if unit != "usdt":
+        reasons.append("pnl_unit_not_usdt")
+    if raw.get("strategy_version") in (None, ""):
+        reasons.append("strategy_version_unknown")
+    if raw.get("config_version_id") in (None, ""):
+        reasons.append("configuration_version_unknown")
     return {
         "closes": closes,
-        "wins": wins,
+        "wins": None if wins_missing else wins,
         "net": net,
-        "win_rate": (Decimal(wins) / Decimal(closes)) if closes else None,
-        "profit_rate": (net / (Decimal(closes) * ORDER_QUOTE)) if closes else None,
+        "win_rate": None if wins_missing or not closes else (Decimal(wins) / Decimal(closes)),
+        "profit_rate": (net / (Decimal(closes) * capital)) if closes else None,
         "period_start": start.isoformat(),
         "period_end": end.isoformat(),
         "days": (end - start).days,
+        "order_quote": None if quote is None else str(quote),
+        "capital_basis": "order_quote" if quote is not None else "assumed_order_quote_10",
+        "profit_factor": pf,
+        "profit_factor_status": pf_status,
+        "pnl_unit": unit,
+        "strategy_version": raw.get("strategy_version") or "unknown",
+        "config_version_id": raw.get("config_version_id") or "unknown",
+        "cost_model": raw.get("cost_model") or "unknown",
+        "funding": "unknown",
+        "slippage": "unknown",
+        "comparable": not reasons,
+        "not_comparable_reasons": reasons,
     }
 
 

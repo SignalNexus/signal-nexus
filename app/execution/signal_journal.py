@@ -10,6 +10,7 @@ import logging
 import os
 import queue
 import threading
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -25,6 +26,32 @@ _started = False
 _flag_client = None
 _flag_client_lock = threading.Lock()
 _APP_VERSION = "signal-nexus"
+_receipt_id: ContextVar[str] = ContextVar("rp_receipt_id", default="")
+EVENT_STAGES = {
+    "targeted",
+    "killed",
+    "dry_run",
+    "admission_blocked",
+    "not_sent",
+    "resend_skipped",
+    "accepted",
+    "filled",
+    "order_failed",
+    "result_unknown",
+    "follow_up_failed",
+}
+REJECT_STAGES = {
+    "strategy_validation",
+    "venue_validation",
+    "risk_gate",
+    "order_preparation",
+    "exchange_rejection",
+    "unknown",
+}
+_EVENT_SEQ = 0
+_EVENT_SEQ_LOCK = threading.Lock()
+_SEEN_EVENTS: set[tuple[str, str, str]] = set()
+_SEEN_LOCK = threading.Lock()
 
 
 def enabled() -> bool:
@@ -43,6 +70,18 @@ def use_queue(replacement: queue.Queue) -> None:
     _queue = replacement
 
 
+def bind_receipt_id(value: str):
+    return _receipt_id.set(value or "")
+
+
+def reset_receipt_id(token) -> None:
+    _receipt_id.reset(token)
+
+
+def current_receipt_id() -> str:
+    return _receipt_id.get() or ""
+
+
 def offer(event: dict) -> None:
     try:
         _queue.put_nowait(event)
@@ -50,6 +89,15 @@ def offer(event: dict) -> None:
         return
     except Exception:
         return
+
+
+def offer_event(event: dict) -> None:
+    if not enabled():
+        return
+    stored = dict(event)
+    stored["journal_kind"] = "signal_event"
+    stored.setdefault("receipt_id", current_receipt_id())
+    offer(stored)
 
 
 def poll_once(fetch) -> None:
@@ -128,13 +176,101 @@ def prepare(event: dict) -> dict:
         "client_order_id": event.get("client_order_id") or redacted.get("client_order_id"),
         "signal_key": signal_key,
         "outcome": outcome,
-        "reject_stage": event.get("reject_stage"),
+        "reject_stage": _receipt_reject_stage(event, outcome),
         "reject_reason": event.get("reject_reason"),
+        "correlation_id": str(event.get("receipt_id") or event.get("correlation_id") or ""),
+        "config_version_id": event.get("config_version_id") or "unknown",
+        "strategy_version": event.get("strategy_version") or "unknown",
+        "venue": event.get("venue") or "unknown",
         "execution_mode": mode,
         "kill_switch": bool(event.get("kill_switch")),
         "app_version": _APP_VERSION,
         "max_bar_age_seconds": int(event.get("max_bar_age_seconds") or _max_bar_age()),
     }
+
+
+def _receipt_reject_stage(event: dict, outcome: str) -> str | None:
+    if outcome != "rejected":
+        return event.get("reject_stage")
+    stage = event.get("reject_stage")
+    if stage in REJECT_STAGES:
+        return str(stage)
+    return "unknown"
+
+
+def prepare_event(event: dict) -> dict:
+    stage = str(event.get("stage") or "")
+    if stage not in EVENT_STAGES:
+        raise ValueError("invalid event stage")
+    receipt_id = str(event.get("receipt_id") or "")
+    venue = str(event.get("venue") or "")
+    if not receipt_id or not venue:
+        raise ValueError("event correlation is incomplete")
+    recorded_at = event.get("recorded_at") or datetime.now(timezone.utc).isoformat()
+    payload = {
+        "event_id": str(event.get("event_id") or uuid4()),
+        "receipt_id": receipt_id,
+        "correlation_id": receipt_id,
+        "producer_id": os.environ.get("RESEARCH_PRODUCER_ID", "render"),
+        "producer_seq": _next_event_seq(),
+        "recorded_at": recorded_at,
+        "venue": venue,
+        "stage": stage,
+        "outcome": str(event.get("outcome") or stage),
+        "source": str(event.get("source") or "webhook_execution"),
+        "strategy_id": event.get("strategy_id"),
+        "reason_code": event.get("reason_code"),
+        "reason_text": event.get("reason_text"),
+        "size_quote": event.get("size_quote"),
+        "leverage": event.get("leverage"),
+        "gate_id": event.get("gate_id"),
+        "order_status": event.get("order_status"),
+        "average_price": event.get("average_price"),
+        "realized": event.get("realized"),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()
+    payload["evidence_hash"] = hashlib.sha256(canonical).hexdigest()
+    return payload
+
+
+def validate_event_transition(previous_stages: list[str], stage: str) -> str | None:
+    if stage not in EVENT_STAGES:
+        return "invalid_stage"
+    if not previous_stages and stage != "targeted":
+        return "missing_stage"
+    if previous_stages and previous_stages[-1] == "filled" and stage != "filled":
+        return "invalid_transition"
+    if stage == "filled" and "accepted" not in previous_stages and "targeted" not in previous_stages:
+        return "invalid_transition"
+    return None
+
+
+def store_event(connection, row: dict) -> None:
+    if contains_secret(row):
+        raise ValueError("secret is not stored")
+    connection.execute(
+        """
+        INSERT INTO rp_signal_events (
+            event_id, receipt_id, producer_id, producer_seq, recorded_at, venue, stage,
+            size_quote, leverage, reason_code, reason_text, gate_id, order_status,
+            average_price, realized
+        )
+        VALUES (
+            %(event_id)s, %(receipt_id)s, %(producer_id)s, %(producer_seq)s, %(recorded_at)s,
+            %(venue)s, %(stage)s, %(size_quote)s, %(leverage)s, %(reason_code)s, %(reason_text)s,
+            %(gate_id)s, %(order_status)s, %(average_price)s, %(realized)s
+        )
+        ON CONFLICT DO NOTHING
+        """,
+        row,
+    )
+
+
+def _next_event_seq() -> int:
+    global _EVENT_SEQ
+    with _EVENT_SEQ_LOCK:
+        _EVENT_SEQ += 1
+        return _EVENT_SEQ
 
 
 def store_receipt(connection, row: dict) -> None:
@@ -146,7 +282,8 @@ def store_receipt(connection, row: dict) -> None:
             receipt_id, producer_id, producer_seq, received_at, body_redacted,
             body_truncated, body_sha256, strategy_id, symbol, action, bar_time_raw,
             exit_bar_close_raw, client_order_id, signal_key, outcome, reject_stage,
-            reject_reason, execution_mode, kill_switch, app_version, max_bar_age_seconds
+            reject_reason, execution_mode, kill_switch, app_version, max_bar_age_seconds,
+            config_version_id
         )
         VALUES (
             %(receipt_id)s, %(producer_id)s, %(producer_seq)s, %(received_at)s,
@@ -154,18 +291,22 @@ def store_receipt(connection, row: dict) -> None:
             %(symbol)s, %(action)s, %(bar_time_raw)s, %(exit_bar_close_raw)s,
             %(client_order_id)s, %(signal_key)s, %(outcome)s, %(reject_stage)s,
             %(reject_reason)s, %(execution_mode)s, %(kill_switch)s, %(app_version)s,
-            %(max_bar_age_seconds)s
+            %(max_bar_age_seconds)s, %(config_version_id)s
         )
         ON CONFLICT DO NOTHING
         """,
         {
             **row,
             "body_redacted": json.dumps(row["body_redacted"], default=str),
+            "config_version_id": row.get("config_version_id") or "unknown",
         },
     )
 
 
 def handle_one(event: dict, post, spool_dir: Path | None = None) -> None:
+    if event.get("journal_kind") == "signal_event":
+        handle_event(event, post, spool_dir)
+        return
     try:
         prepared = prepare(event)
     except Exception:
@@ -187,6 +328,31 @@ def handle_one(event: dict, post, spool_dir: Path | None = None) -> None:
         post(prepared)
     except Exception:
         logger.warning("signal journal was not stored")
+
+
+def handle_event(event: dict, post, spool_dir: Path | None = None) -> None:
+    try:
+        prepared = prepare_event(event)
+    except Exception:
+        logger.warning("signal event was not stored")
+        return
+    key = (prepared["receipt_id"], prepared["venue"], prepared["stage"])
+    with _SEEN_LOCK:
+        if key in _SEEN_EVENTS:
+            return
+        _SEEN_EVENTS.add(key)
+    if contains_secret(prepared):
+        logger.warning("signal event was not stored")
+        return
+    try:
+        _write_spool(prepared, spool_dir)
+    except Exception:
+        logger.warning("signal event was not stored")
+        return
+    try:
+        post(prepared)
+    except Exception:
+        logger.warning("signal event was not stored")
 
 
 def start_background() -> None:
@@ -256,8 +422,9 @@ def _post_receipt(prepared: dict) -> None:
         return
     import httpx
 
+    path = "/api/research-signal-events" if prepared.get("stage") else "/api/research-signals"
     response = httpx.post(
-        f"{base}/api/research-signals",
+        f"{base}{path}",
         json=prepared,
         headers={"Authorization": f"Bearer {secret}"},
         timeout=2.0,

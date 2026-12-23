@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from threading import Thread
+from uuid import uuid4
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
@@ -279,6 +280,7 @@ def _run_deployment(
     size_quote = deployment.size_quote
     bound = strategy.bound(deployment)
     received = signal_received(payload.strategy_id, payload.symbol, payload.action, size_quote, venue=venue)
+    _offer_stage(payload, deployment, "targeted", "targeted")
     if kill_switch_enabled():
         settle(payload.client_order_id, deployment.venue, retry=False)
         _notify(tasks, received)
@@ -293,6 +295,7 @@ def _run_deployment(
                 venue=venue,
             ),
         )
+        _offer_stage(payload, deployment, "killed", "killed", reason_text="KILL_SWITCH")
         return {"venue": deployment.venue, "status": "killed"}
     if execution_mode() != "live":
         settle(payload.client_order_id, deployment.venue, retry=False)
@@ -301,6 +304,7 @@ def _run_deployment(
             tasks,
             order_planned(payload.strategy_id, payload.symbol, payload.action, size_quote, venue=venue),
         )
+        _offer_stage(payload, deployment, "dry_run", "dry_run")
         return {"venue": deployment.venue, "status": "dry_run"}
     _notify(tasks, received)
     result = None
@@ -330,6 +334,7 @@ def _run_deployment(
                         venue=venue,
                     ),
                 )
+                _offer_stage(payload, deployment, "filled", "filled")
                 return {"venue": deployment.venue, "status": "filled"}
             if timed_out and attempt == 1:
                 continue
@@ -346,11 +351,14 @@ def _run_deployment(
                         venue=venue,
                     ),
                 )
+                _offer_stage(payload, deployment, "result_unknown", "result_unknown", reason_text="order result unknown")
                 return {"venue": deployment.venue, "status": "not_sent"}
             settle(payload.client_order_id, deployment.venue, retry=False)
             _notify(tasks, order_failed(payload.strategy_id, text, venue=venue))
+            _offer_stage(payload, deployment, "order_failed", "order_failed", reason_text=text)
             return {"venue": deployment.venue, "status": "order_failed"}
     if result is None:
+        _offer_stage(payload, deployment, "not_sent", "not_sent")
         return {"venue": deployment.venue, "status": "not_sent"}
     if result.follow_up is not None:
         _notify(
@@ -370,6 +378,7 @@ def _run_deployment(
                 settle(client_order_id, venue, retry=False)
 
         _start_follow_up(watched)
+        _offer_stage(payload, deployment, "accepted", "accepted")
         return {"venue": deployment.venue, "status": "accepted"}
     if result.resend_skipped:
         settle(payload.client_order_id, deployment.venue, retry=True)
@@ -383,6 +392,7 @@ def _run_deployment(
                 venue=venue,
             ),
         )
+        _offer_stage(payload, deployment, "resend_skipped", "not_sent", reason_text=result.reason)
         return {"venue": deployment.venue, "status": "not_sent"}
     if not result.sent:
         settle(payload.client_order_id, deployment.venue, retry=True)
@@ -397,10 +407,12 @@ def _run_deployment(
                 venue=venue,
             ),
         )
+        _offer_stage(payload, deployment, "not_sent", "not_sent", reason_text=result.reason)
         return {"venue": deployment.venue, "status": "not_sent"}
     if result.status == "order_failed":
         settle(payload.client_order_id, deployment.venue, retry=False)
         _notify(tasks, order_failed(payload.strategy_id, result.reason, venue=venue))
+        _offer_stage(payload, deployment, "order_failed", "order_failed", reason_text=result.reason)
         return {"venue": deployment.venue, "status": "order_failed"}
     settle(payload.client_order_id, deployment.venue, retry=False)
     _notify(
@@ -416,6 +428,8 @@ def _run_deployment(
             realized=result.realized,
         ),
     )
+    stage = "filled" if result.status == "filled" else "accepted"
+    _offer_stage(payload, deployment, stage, result.status)
     return {"venue": deployment.venue, "status": result.status}
 
 
@@ -449,10 +463,46 @@ def _offer_receipt(receipt: dict) -> None:
         return
 
 
+def _offer_stage(payload, deployment, stage: str, outcome: str, reason_text: str | None = None) -> None:
+    from app.execution.signal_journal import offer_event
+
+    try:
+        offer_event(
+            {
+                "stage": stage,
+                "outcome": outcome,
+                "venue": deployment.venue,
+                "strategy_id": payload.strategy_id,
+                "size_quote": deployment.size_quote,
+                "reason_text": reason_text,
+                "source": "webhook_execution",
+            }
+        )
+    except Exception:
+        return
+
+
 def _receipt(body: dict, outcome: str, **extra: object) -> dict:
+    from app.execution.signal_journal import current_receipt_id
+
     stored = {key: value for key, value in body.items() if key != "secret"}
-    receipt = {"outcome": outcome, "body": stored}
+    from app.execution.config_receipt import current_loaded_receipt
+
+    strategy_id = extra.get("strategy_id") or stored.get("strategy_id")
+    venue = extra.get("venue") or stored.get("venue")
+    loaded = current_loaded_receipt(strategy_id, venue)
+    receipt = {
+        "outcome": outcome,
+        "body": stored,
+        "receipt_id": current_receipt_id() or str(uuid4()),
+        "correlation_id": current_receipt_id() or None,
+        "config_version_id": extra.pop("config_version_id", None) or (loaded or {}).get("config_version_id") or "unknown",
+        "strategy_version": extra.pop("strategy_version", None) or (loaded or {}).get("strategy_version") or "unknown",
+        "venue": venue or (loaded or {}).get("venue") or "unknown",
+    }
     receipt.update(extra)
+    if outcome == "rejected" and not receipt.get("reject_stage"):
+        receipt["reject_stage"] = "unknown"
     return receipt
 
 
@@ -470,20 +520,28 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
     ):
         raise HTTPException(status_code=401, detail="unauthorized")
     receipt: dict = {}
+    from app.execution.signal_journal import bind_receipt_id, reset_receipt_id
+
+    receipt_token = bind_receipt_id(str(uuid4()))
     try:
         if "size" in body:
-            receipt = _receipt(body, "rejected", reject_reason="size is not accepted")
+            receipt = _receipt(body, "rejected", reject_reason="size is not accepted", reject_stage="strategy_validation")
             return _reject(tasks, body, "size is not accepted", "size is not accepted")
         if "size_quote" in body:
-            receipt = _receipt(body, "rejected", reject_reason="size_quote is not accepted")
+            receipt = _receipt(body, "rejected", reject_reason="size_quote is not accepted", reject_stage="strategy_validation")
             return _reject(tasks, body, "size_quote is not accepted", "size_quote is not accepted")
         try:
             payload = WebhookPayload.model_validate(body)
         except ValidationError as exc:
-            receipt = _receipt(body, "rejected", reject_reason=_validation_reason(exc))
+            receipt = _receipt(body, "rejected", reject_reason=_validation_reason(exc), reject_stage="strategy_validation")
             return _reject(tasks, body, _validation_reason(exc), _public_validation_errors(exc))
         if not bar_time_within_window(_parse_time(payload.bar_time, "bar_time")):
-            receipt = _receipt(body, "rejected", reject_reason="bar_time is outside the accepted window")
+            receipt = _receipt(
+                body,
+                "rejected",
+                reject_reason="bar_time is outside the accepted window",
+                reject_stage="strategy_validation",
+            )
             return _reject(
                 tasks,
                 body,
@@ -493,11 +551,11 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
         try:
             strategy = route(payload.strategy_id, payload.symbol)
         except RegistryRejection as exc:
-            receipt = _receipt(body, "rejected", reject_reason=exc.reason)
+            receipt = _receipt(body, "rejected", reject_reason=exc.reason, reject_stage="strategy_validation")
             return _reject(tasks, body, exc.reason, exc.reason)
         blocked = rejection_reason(strategy, payload.action)
         if blocked is not None:
-            receipt = _receipt(body, "rejected", reject_reason=blocked)
+            receipt = _receipt(body, "rejected", reject_reason=blocked, reject_stage="venue_validation")
             return _reject(tasks, body, blocked, blocked)
         from app.execution.entry_admission import wp9b_entry_block_reason
         from app.execution.position_lifecycle import clear_inflight, note_inflight
@@ -505,7 +563,7 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
 
         blocked = wp9b_entry_block_reason(strategy, payload.action)
         if blocked is not None:
-            receipt = _receipt(body, "rejected", reject_reason=blocked)
+            receipt = _receipt(body, "rejected", reject_reason=blocked, reject_stage="risk_gate")
             return _reject(tasks, body, blocked, blocked)
         if lifecycle_enabled() and is_entry(payload.action):
             note_inflight(payload.strategy_id, payload.client_order_id)
@@ -524,10 +582,10 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
                 payload_hash=digest,
             )
             if claimed.get("decision") == "unavailable":
-                receipt = _receipt(body, "rejected", reject_reason="durable claim unavailable")
+                receipt = _receipt(body, "rejected", reject_reason="durable claim unavailable", reject_stage="order_preparation")
                 return _reject(tasks, body, "durable claim unavailable", "durable claim unavailable")
             if claimed.get("decision") == "conflict":
-                receipt = _receipt(body, "rejected", reject_reason="client_order_id payload conflict")
+                receipt = _receipt(body, "rejected", reject_reason="client_order_id payload conflict", reject_stage="order_preparation")
                 return _reject(tasks, body, "client_order_id payload conflict", "client_order_id payload conflict")
             if claimed.get("decision") not in {"acquired", "resume"}:
                 receipt = _receipt(body, "duplicate", strategy_id=payload.strategy_id, client_order_id=payload.client_order_id)
@@ -551,7 +609,7 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
         if durable and chosen:
             failed = _settle_claim(tasks, body, payload, durable_settle, "FORWARDED")
             if failed is not None:
-                receipt = _receipt(body, "rejected", reject_reason="durable settlement failed")
+                receipt = _receipt(body, "rejected", reject_reason="durable settlement failed", reject_stage="order_preparation")
                 return failed
         if not chosen:
             receipt = _receipt(body, "duplicate", **fields)
@@ -580,7 +638,7 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
                 settle_status, settle_reason = "UNKNOWN", ",".join(sorted(str(item) for item in statuses))
             failed = _settle_claim(tasks, body, payload, durable_settle, settle_status, settle_reason)
             if failed is not None:
-                receipt = _receipt(body, "rejected", reject_reason="durable settlement failed")
+                receipt = _receipt(body, "rejected", reject_reason="durable settlement failed", reject_stage="order_preparation")
                 return failed
         from app.execution.delivery_store import remember, lookup
 
@@ -602,6 +660,10 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
     finally:
         if receipt:
             _offer_receipt(receipt)
+        try:
+            reset_receipt_id(receipt_token)
+        except Exception:
+            pass
         try:
             from app.execution.position_lifecycle import clear_inflight
             from app.execution.wp9b_flags import is_entry, lifecycle_enabled

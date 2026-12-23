@@ -154,7 +154,7 @@ The Linux host is the machine for the Analytics API, Postgres, and the order pat
 
 ### GitHub Actions
 
-The caller repository starts the workflow named `deploy` with `workflow_dispatch`. That workflow calls the reusable `analytics-deploy` workflow on the public core at the pin. Before it logs in, it checks Render health and the SSH host key fingerprint. It checks out the pinned public core, copies the caller's seven runtime files, copies `roi_basis.yml` when that optional file is present, and writes secret files on the host.
+The caller repository starts the workflow named `deploy` with `workflow_dispatch`. That workflow calls the reusable `analytics-deploy` workflow on the public core at the pin. Before it logs in, it checks Render health and the SSH host key fingerprint. It checks out the pinned public core, copies the caller's seven runtime files, and writes secret files on the host.
 
 The pin job stops when `core-pin`, `uses`, and `core_sha` are not the same public SHA.
 
@@ -195,6 +195,6 @@ A protective exit is an added function that covers sharp price changes between b
 
 ## Public vs private boundary
 
-Platform is public. The public repository contains the webhook, execution, analytics, portal, and the reusable workflows `analytics-deploy` and `venueadd-install`. The caller repository, generated from `SignalNexus/signal-nexus-deploy`, holds `deploy.yml`, the pin, and the seven runtime files. Optional `roi_basis.yml` may sit beside those seven.
+Platform is public. The public repository contains the webhook, execution, analytics, portal, and the reusable workflows `analytics-deploy` and `venueadd-install`. The caller repository, generated from `SignalNexus/signal-nexus-deploy`, holds `deploy.yml`, the pin, and the seven runtime files.
 
 Research is private. How a strategy was found, ranked, or left unpublished is not part of this layout and is not in the public repository.

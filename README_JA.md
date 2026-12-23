@@ -116,7 +116,7 @@ Webhook サービスがアラートを受けます。Analytics API が運用の�
 
 health が示すのは、そのプロセスが応答したことです。
 
-health の確認までの公開の手順の正本は、[Community Deployment Guide](docs/COMMUNITY_DEPLOYMENT_GUIDE_JA.md) です。公開コアと deploy template を使って、そこまで進めます。その Community Deployment が、対応する導入経路です。Control、Fundamental、Research は、その経路に必須ではなく、このリポジトリには公開されていません。
+health の確認までの公開の手順の正本は、[Community Deployment Guide](docs/COMMUNITY_DEPLOYMENT_GUIDE_JA.md) です。公開コアと deploy template を使って、そこまで進めます。
 
 Starter の Buildbook は、本ガイドの詳細版です。チェックリスト、画面例、FAQ、失敗を避けるメモを加えます。本ガイドに無い必須事項は加えません。
 

@@ -260,15 +260,81 @@ def _registered_books() -> list[tuple[str, str]]:
     )
 
 
+def _comparability(source: dict | None, back: dict | None) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    if back:
+        reasons.extend(list(back.get("not_comparable_reasons") or []))
+        if back.get("wins") is None and "missing_wins" not in reasons:
+            reasons.append("missing_wins")
+        if back.get("profit_factor") is None and "missing_profit_factor" not in reasons:
+            reasons.append("missing_profit_factor")
+        if back.get("pnl_unit") not in (None, "usdt") and "pnl_unit_not_usdt" not in reasons:
+            reasons.append("pnl_unit_not_usdt")
+        if back.get("capital_basis") == "assumed_order_quote_10" and "capital_basis_mismatch" not in reasons:
+            reasons.append("capital_basis_mismatch")
+        if back.get("strategy_version") in (None, "", "unknown") and "strategy_version_unknown" not in reasons:
+            reasons.append("strategy_version_unknown")
+        if back.get("config_version_id") in (None, "", "unknown") and "configuration_version_unknown" not in reasons:
+            reasons.append("configuration_version_unknown")
+        if back.get("period_start") in (None, "") or back.get("period_end") in (None, ""):
+            reasons.append("bt_period_unknown")
+    if source is None:
+        reasons.append("live_row_missing")
+    else:
+        if source.get("period_start") in (None, "") or source.get("period_end") in (None, ""):
+            reasons.append("live_period_unknown")
+        if back and source.get("period_start") and back.get("period_start") and (
+            source.get("period_start") != back.get("period_start") or source.get("period_end") != back.get("period_end")
+        ):
+            reasons.append("period_mismatch")
+        live_version = source.get("strategy_version")
+        back_version = None if not back else back.get("strategy_version")
+        if live_version in (None, "", "unknown"):
+            reasons.append("live_strategy_version_unknown")
+        elif back_version not in (None, "", "unknown") and live_version != back_version:
+            reasons.append("strategy_version_mismatch")
+        live_config = source.get("config_version_id")
+        back_config = None if not back else back.get("config_version_id")
+        if live_config in (None, "", "unknown"):
+            reasons.append("live_configuration_version_unknown")
+        elif back_config not in (None, "", "unknown") and live_config != back_config:
+            reasons.append("configuration_version_mismatch")
+        live_capital = source.get("capital_basis")
+        back_capital = None if not back else back.get("capital_basis")
+        if live_capital in (None, "", "unknown"):
+            reasons.append("live_capital_basis_unknown")
+        elif back_capital not in (None, "", "unknown") and live_capital != back_capital:
+            reasons.append("capital_basis_mismatch")
+        if source.get("funding") in (None, "", "unknown"):
+            reasons.append("funding_unknown")
+        if source.get("slippage") in (None, "", "unknown"):
+            reasons.append("slippage_unknown")
+        live_cost = source.get("cost_model")
+        back_cost = None if not back else back.get("cost_model")
+        if back_cost in (None, "", "unknown"):
+            reasons.append("bt_cost_model_unknown")
+        if live_cost in (None, "", "unknown"):
+            reasons.append("live_cost_model_unknown")
+        elif back_cost not in (None, "", "unknown") and live_cost != back_cost:
+            reasons.append("cost_model_mismatch")
+    # Preserve order, drop duplicates.
+    unique = []
+    for reason in reasons:
+        if reason not in unique:
+            unique.append(reason)
+    return (not unique, unique)
+
+
 def _spot_comparison(name: str, venue: str, source: dict | None, back: dict | None) -> dict:
     live_rate = decimal(source.get("profit_rate")) if source else None
     live_pf = decimal(source.get("profit_factor")) if source else None
     live_win = decimal(source.get("win_rate")) if source else None
     live_count = int(source["count"]) if source and source.get("count") is not None else None
     back_rate = decimal(back.get("profit_rate")) if back else None
-    back_pf = decimal(back.get("profit_factor")) if back and "profit_factor" in back else None
+    back_pf = decimal(back.get("profit_factor")) if back and back.get("profit_factor") is not None else None
     back_win = decimal(back.get("win_rate")) if back else None
     back_count = back.get("closes") if back else None
+    comparable, reasons = _comparability(source, back)
     return {
         "strategy_name": name,
         "venue": venue,
@@ -287,6 +353,9 @@ def _spot_comparison(name: str, venue: str, source: dict | None, back: dict | No
         "back_days": None if not back else back.get("days"),
         "back_start": None if not back else back.get("period_start"),
         "back_end": None if not back else back.get("period_end"),
+        "comparable": comparable,
+        "not_comparable_reasons": reasons,
+        "comparison_status": "comparable" if comparable else "not_comparable",
     }
 
 
@@ -297,9 +366,10 @@ def _futures_comparison(name: str, venue: str, source: dict | None, back: dict |
     live_win = decimal(source.get("win_rate")) if closed else None
     live_count = int(source["count"]) if closed and source.get("count") is not None else None
     back_rate = decimal(back.get("profit_rate")) if back else None
-    back_pf = decimal(back.get("profit_factor")) if back and "profit_factor" in back else None
+    back_pf = decimal(back.get("profit_factor")) if back and back.get("profit_factor") is not None else None
     back_win = decimal(back.get("win_rate")) if back else None
     back_count = back.get("closes") if back else None
+    comparable, reasons = _comparability(source if closed else None, back)
     return {
         "strategy_name": name,
         "venue": venue,
@@ -318,6 +388,9 @@ def _futures_comparison(name: str, venue: str, source: dict | None, back: dict |
         "back_days": None if not back else back.get("days"),
         "back_start": None if not back else back.get("period_start"),
         "back_end": None if not back else back.get("period_end"),
+        "comparable": comparable,
+        "not_comparable_reasons": reasons,
+        "comparison_status": "comparable" if comparable else "not_comparable",
     }
 
 
