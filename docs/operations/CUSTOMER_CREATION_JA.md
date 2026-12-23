@@ -32,6 +32,8 @@
 
 `venueadd/venues.yaml` は 7ファイルの一つではありません。`venues: []` のままにします。
 
+`roi_basis.yml` は任意で、この7ファイルには含まれません。ROI を会場の資金で出すときだけコピーします。空の `config/roi_basis.yml` は拒否されます。
+
 ## 3. あとに残すもの
 
 `VENUEADD_READ_TOKEN` は設定しません。VenueAdd の行は足しません。`BUILTIN_VENUES` がその会場を名前で示さない限り、MEXC や Arcus の secret も設定しません。

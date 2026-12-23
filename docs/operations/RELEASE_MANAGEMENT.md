@@ -18,7 +18,7 @@ A `public-` tag is allowed only when that commit is on the development `main` an
 
 - Unit tests
 - The export path check, including the refusal of `config/`, `business/`, and secrets
-- `render-build.sh` in Actions, with seven non-empty fixture files, printing seven sha256 lines
+- `render-build.sh` in Actions, with seven non-empty fixture files, printing seven sha256 lines. When the fixture also contains non-empty `roi_basis.yml`, that file prints one more sha256 line
 - For a workflow change, a reading of the new `analytics-deploy.yml` against those tests
 - For a paid venue, the port tests with a mock. No live venue is required to publish the core
 

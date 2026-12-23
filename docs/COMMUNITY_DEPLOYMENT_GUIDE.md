@@ -88,7 +88,7 @@ Copy each example to the live name before the first deploy. You may edit the val
 
 `locale.yml` is the portal language and clock. `month_target.yml` is the fallback month target. Today uses the sum of Strategy Balance estimated monthly PnL when that sum exists, and this file when it does not. The Screen Specification defines the blank state. `ops_schedule.yml` is the operating schedule. `protective_exit.yml` is the protective-exit map. `strategies.yml` is the registry. `strategy_results.yml` holds the stored backtest. Backtest Comparison requires `trades`, `wins`, `pnl_usdt`, `start_date`, and `end_date`. Strategy Balance also reads optional `order_quote`, `max_dd_usdt`, and `dd_basis` (`month` or `profit_width`). `order_quote` is the order size of that test and is not fixed at 10. `month` is the default and is included in the drawdown total. `profit_width` is shown on the row and left out of the total. Without `order_quote`, scaled PnL and drawdown stay blank. Drawdown also needs `max_dd_usdt`. `venues.yml` is the runtime catalog. A venue with `enabled: false` stays out of the enabled set.
 
-`roi_basis.yml` is optional and is not one of the seven. Copy `config/examples/roi_basis.yml.example` to `config/roi_basis.yml` when ROI should follow venue capital. The document is a `venue_capital` map. Each venue id holds ranges with an inclusive `start`, `end`, and `capital_usd`. Ranges on one venue must not overlap. A later row that overlaps an earlier one is ignored. PnL・Vol divides a fill's realized result by the sum of the venue ranges that cover that fill's UTC date, the same cut as dashboard PnL. Strategy Balance divides a venue's estimated monthly PnL by the range that covers today for that venue. A venue with no covering range shows no ROI.
+`roi_basis.yml` is optional and is not one of the seven. Core starts without it. Copy `config/examples/roi_basis.yml.example` to `config/roi_basis.yml` when ROI should follow venue capital. When `config/roi_basis.yml` is present and non-empty, `render-build.sh` copies it to `.core/config/roi_basis.yml`. An empty `config/roi_basis.yml` is rejected. The document is a `venue_capital` map. Each venue id holds ranges with an inclusive `start`, `end`, and `capital_usd`. Ranges on one venue must not overlap. A later row that overlaps an earlier one is ignored. PnL・Vol divides a fill's realized result by the sum of the venue ranges that cover that fill's UTC date, the same cut as dashboard PnL. Strategy Balance divides a venue's estimated monthly PnL by the range that covers today for that venue. A venue with no covering range shows no ROI.
 
 `venueadd/venues.yaml` is not one of the seven. Leave it as `venues: []` until a venue is purchased.
 
@@ -132,7 +132,7 @@ These commands are the authority for the caller repository:
 
 Set these as the Build Command and the Start Command of the Render Web Service.
 
-`render-build.sh` reads `core-pin`, fetches that commit of `SignalNexus/signal-nexus` into `.core/`, copies the seven live files into `.core/config/`, and prints one sha256 line per file. The workflow reads those lines from the build log.
+`render-build.sh` reads `core-pin`, fetches that commit of `SignalNexus/signal-nexus` into `.core/`, copies the seven live files into `.core/config/`, copies `roi_basis.yml` when that optional file is present and non-empty, and prints one sha256 line per copied file. The workflow reads those lines from the build log.
 
 Render environment before the first deploy:
 
@@ -147,7 +147,7 @@ Render environment before the first deploy:
 
 ## 6. Required secrets
 
-Set these as GitHub repository secrets on the caller repository. They are required before the first `workflow_dispatch`:
+Set these as GitHub repository secrets on the caller repository. They are required before the first `workflow_dispatch`. Do not commit secret values into the caller repository. `WEBHOOK_SECRET` and `ANALYTICS_API_SECRET` must be at least 24 characters:
 
 | Secret | Meaning |
 | --- | --- |
@@ -204,13 +204,13 @@ Whether the MEXC spot API keys are required is decided by `BUILTIN_VENUES`, not 
 ## 9. Initial deploy
 
 1. Pin the three SHA fields to the same public commit, at least the minimum in section 2.
-2. Copy the seven examples to `config/`. You do not have to edit every field. Commit them with `venues: []` and `render-build.sh`.
+2. Copy the seven examples to `config/`. Copy `roi_basis.yml` only when ROI should follow venue capital. You do not have to edit every field. Commit them with `venues: []` and `render-build.sh`.
 3. Create the Linux host and record the fingerprint.
 4. In Render, create a Web Service connected to the caller repository's `main` branch. Use the commands in section 5. Wait until `GET /health` is `{"status":"ok"}`.
 5. Store the nine secrets, then the five variables. `DEPLOY_ANALYTICS=true` is last.
 6. On GitHub, open Actions, open the workflow named `deploy`, and run it once with `workflow_dispatch`.
 
-The deploy installs PostgreSQL when it is missing, creates `signalnexus`, copies the seven files, and restarts the Analytics API. With `venues: []` it does not fetch a venue repository.
+The deploy installs PostgreSQL when it is missing, creates `signalnexus`, copies the seven files, copies `roi_basis.yml` when that optional file is present, and restarts the Analytics API. With `venues: []` it does not fetch a venue repository.
 
 When the workflow finishes, carry out the checks in section 10.
 
@@ -223,11 +223,14 @@ This deploy is successful only when every item below is met.
 | Render `GET /health` | `{"status":"ok"}` |
 | Analytics `GET https://<CADDY_SITE_ADDRESS>/health` | `{"status":"ok"}` |
 | Seven config SHA256 values | The caller's files, the deploy log, and the copies under `ANALYTICS_CORE_DIRECTORY/config/` match |
+| Optional `roi_basis.yml` SHA256 | When that file is present, the caller file, the deploy log, and the host copy match |
 | `SIGNAL_NEXUS_VENUEADD` | Unset while the manifest is empty |
 | Venue fetch | The log does not name a venue repository |
 | Futures read | With `BUILTIN_VENUES=none`, the log does not contain `futures read credentials are not configured` |
 
-Compute the hashes with `sha256sum` on the seven live paths.
+Compute the hashes with `sha256sum` on the seven live paths, and on `config/roi_basis.yml` when that optional file is present.
+
+Failures on this path are in [Troubleshooting](operations/TROUBLESHOOTING.md). That chapter does not add a required fact.
 
 A deploy that passes every check in this section is a successful deploy. The most recent successful deploy for that environment is the last successful deploy.
 
@@ -236,6 +239,7 @@ A deploy that passes every check in this section is a successful deploy. The mos
 Run the deploy workflow again when you change any of the following:
 
 - the seven runtime files
+- optional `roi_basis.yml`
 - `core-pin`
 - `uses`
 - `core_sha`
@@ -243,7 +247,7 @@ Run the deploy workflow again when you change any of the following:
 
 The first deploy is in section 9. After that, the same workflow deploys a change.
 
-1. Update the seven live runtime files, or write a new public SHA in `core-pin`, `uses`, and `core_sha`, or change the Render environment variables. A new SHA still has to contain the futures-read gate from section 2. The three SHA fields stay equal.
+1. Update the seven live runtime files, or optional `roi_basis.yml`, or write a new public SHA in `core-pin`, `uses`, and `core_sha`, or change the Render environment variables. A new SHA still has to contain the futures-read gate from section 2. The three SHA fields stay equal.
 2. The Render service is already Live. `GET /health` still returns `{"status":"ok"}` before you start.
 3. Run the GitHub Actions workflow named `deploy` once with `workflow_dispatch`. `DEPLOY_ANALYTICS` stays `true`.
 4. Repeat the checks in section 10.
@@ -265,7 +269,15 @@ If a deploy after an update fails, return to the last successful deploy. The wor
 
 Do not edit another caller's repository as part of this rollback.
 
-## 14. Starter
+## 14. Costs
+
+A hosted Community deploy uses GitHub Actions, a Render Web Service, and one Linux VM on the caller's accounts. Those products can create charges. A purchased venue is optional and is not required for health or `dry_run`. Control, Fundamental, and Research are optional, are not published in this repository, and are not required to start Core.
+
+## 15. Stopping this environment
+
+This guide does not delete another caller's repository. To stop this hosted environment, set `DEPLOY_ANALYTICS` to false, stop the Render Web Service, and remove this caller's Linux host only after the owner of that environment approves the removal. Secret values stay in GitHub and Render until those accounts delete them.
+
+## 16. Starter
 
 | Item | This guide | Buildbook |
 | --- | --- | --- |

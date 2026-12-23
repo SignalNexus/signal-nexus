@@ -22,7 +22,7 @@
 
 ## 2. 固定する runtime のハッシュ
 
-固定した commit の 7つの live ファイルに対する `sha256sum` を記録します。最初の成功した deploy は、deploy log とホスト上で、それらのハッシュと一致します。
+固定した commit の 7つの live ファイルに対する `sha256sum` を記録します。`config/roi_basis.yml` があるときは、そのハッシュも記録します。最初の成功した deploy は、deploy log とホスト上で、それらのハッシュと一致します。
 
 ## 3. 起動の前提
 

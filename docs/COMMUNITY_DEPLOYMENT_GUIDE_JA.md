@@ -92,7 +92,7 @@ pin job は、それらが違うときに止まります。より新しい公開
 
 `locale.yml` は Portal の言語と時計です。`month_target.yml` は月目標の控えです。Today は、Strategy Balance の想定月間損益を合計できるときはその合計を使い、合計できないときはこのファイルを使います。空欄の定義は、画面仕様です。`ops_schedule.yml` は運用の予定です。`protective_exit.yml` は protective exit の対応です。`strategies.yml` は registry です。`strategy_results.yml` は保存したバックテストです。Backtest Comparison は `trades`、`wins`、`pnl_usdt`、`start_date`、`end_date` を必要とします。Strategy Balance は、任意の `order_quote`、`max_dd_usdt`、`dd_basis`（`month` または `profit_width`）も読みます。`order_quote` はそのテストの発注額で、10 に固定されていません。`month` が既定で、DD の合計に入ります。`profit_width` は行に出し、合計からは外します。`order_quote` が無いと、拡大した損益と DD は空です。DD には `max_dd_usdt` も必要です。`venues.yml` は runtime のカタログです。`enabled: false` の会場は、有効な会場に含まれません。
 
-`roi_basis.yml` は任意で、この7ファイルには含まれません。ROI を会場の資金で出すときは、`config/examples/roi_basis.yml.example` を `config/roi_basis.yml` へコピーします。中身は `venue_capital` です。会場 id ごとに、含む `start`、`end`、`capital_usd` の期間を並べます。一つの会場の期間は重ねません。前の期間と重なる後の行は無視します。PnL・Vol は、約定の確定した結果を、その UTC 日付を含む会場の期間の合計で割ります。区切りは Dashboard の PnL と同じです。Strategy Balance は、会場の想定月間損益を、今日を含むその会場の期間で割ります。当たる期間が無い会場は、ROI を出しません。
+`roi_basis.yml` は任意で、この7ファイルには含まれません。無くても Core は起動します。ROI を会場の資金で出すときは、`config/examples/roi_basis.yml.example` を `config/roi_basis.yml` へコピーします。`config/roi_basis.yml` があり、空でないときだけ、`render-build.sh` が `.core/config/roi_basis.yml` へコピーします。空の `config/roi_basis.yml` は拒否されます。中身は `venue_capital` です。会場 id ごとに、含む `start`、`end`、`capital_usd` の期間を並べます。一つの会場の期間は重ねません。前の期間と重なる後の行は無視します。PnL・Vol は、約定の確定した結果を、その UTC 日付を含む会場の期間の合計で割ります。区切りは Dashboard の PnL と同じです。Strategy Balance は、会場の想定月間損益を、今日を含むその会場の期間で割ります。当たる期間が無い会場は、ROI を出しません。
 
 `venueadd/venues.yaml` は、この7ファイルには含まれません。購入まで `venues: []` のままにします。
 
@@ -140,7 +140,7 @@ Oracle の `ap-tokyo-1` にある `VM.Standard.E2.1.Micro` は、例として挙
 
 これらは、Render の Web Service の Build Command と Start Command に設定します。
 
-`render-build.sh` は `core-pin` を読み、その commit の `SignalNexus/signal-nexus` を `.core/` に取得し、配置先の七ファイルを `.core/config/` へコピーし、ファイルごとに sha256 の行を出します。workflow は build log からその行を読みます。
+`render-build.sh` は `core-pin` を読み、その commit の `SignalNexus/signal-nexus` を `.core/` に取得し、配置先の七ファイルを `.core/config/` へコピーし、任意の `roi_basis.yml` があり空でないときはそれもコピーし、コピーしたファイルごとに sha256 の行を出します。workflow は build log からその行を読みます。
 
 初回 deploy の前の Render の環境変数:
 
@@ -157,7 +157,7 @@ Oracle の `ap-tokyo-1` にある `VM.Standard.E2.1.Micro` は、例として挙
 
 ## 6. 必要な secret
 
-これらは、呼び出し元リポジトリの GitHub Repository Secrets に設定します。最初の `workflow_dispatch` の前に必要です。
+これらは、呼び出し元リポジトリの GitHub Repository Secrets に設定します。最初の `workflow_dispatch` の前に必要です。secret の値は、呼び出し元リポジトリへ commit しません。`WEBHOOK_SECRET` と `ANALYTICS_API_SECRET` は 24 文字以上です。
 
 | Secret | 意味 |
 | --- | --- |
@@ -220,13 +220,13 @@ Spot の API 鍵が必要かどうかは、`strategies.yml` ではなく、`BUIL
 ## 9. 初回 deploy
 
 1. SHA を書く三か所を、同じ公開 commit に pin します。第2節の最小 SHA と同じか、それより新しい公開 SHA にします。
-2. 七つの例を `config/` へコピーします。全項目を編集する必要はありません。`venues: []` と `render-build.sh` と一緒に commit します。
+2. 七つの例を `config/` へコピーします。ROI を会場の資金で出すときだけ、`roi_basis.yml` もコピーします。全項目を編集する必要はありません。`venues: []` と `render-build.sh` と一緒に commit します。
 3. Linux ホストを作り、fingerprint を記録します。
 4. Render では、呼び出し元リポジトリの `main` ブランチを接続した Web Service を作成します。第5節のコマンドを使います。`GET /health` が `{"status":"ok"}` になるまで待ちます。
 5. secret を九つ置き、そのあと variable を五つ置きます。`DEPLOY_ANALYTICS=true` は最後です。
 6. GitHub で Actions を開き、workflow `deploy` を開き、`workflow_dispatch` で一度実行します。
 
-deploy は、PostgreSQL が無ければインストールし、`signalnexus` を作り、七ファイルをコピーし、Analytics API を再起動します。`venues: []` では会場リポジトリを fetch しません。
+deploy は、PostgreSQL が無ければインストールし、`signalnexus` を作り、七ファイルをコピーし、任意の `roi_basis.yml` があるときはそれもコピーし、Analytics API を再起動します。`venues: []` では会場リポジトリを fetch しません。
 
 workflow が完了したら、第10節の確認項目を実施します。
 
@@ -241,11 +241,14 @@ workflow が完了したら、第10節の確認項目を実施します。
 | Render の `GET /health` | `{"status":"ok"}` |
 | Analytics の `GET https://<CADDY_SITE_ADDRESS>/health` | `{"status":"ok"}` |
 | 七つの config SHA256 | 呼び出し元リポジトリのファイル、deploy log、`ANALYTICS_CORE_DIRECTORY/config/` のコピーが一致する |
+| 任意の `roi_basis.yml` の SHA256 | そのファイルがあるとき、呼び出し元のファイル、deploy log、ホストのコピーが一致する |
 | `SIGNAL_NEXUS_VENUEADD` | manifest が空のときは、設定しません |
 | Venue fetch | ログに、会場リポジトリの名前は出ません |
 | Futures の読み取り | `BUILTIN_VENUES=none` のとき、log に `futures read credentials are not configured` は無い |
 
-hash は、配置した七つの path に対して `sha256sum` を実行して計算します。
+hash は、配置した七つの path に対して `sha256sum` を実行して計算します。任意の `config/roi_basis.yml` があるときは、その path も計算します。
+
+この経路の失敗は [トラブルシューティング](operations/TROUBLESHOOTING_JA.md) にあります。その章は、必須の事実を足しません。
 
 この節の確認をすべて通した deploy を、成功した deploy と呼びます。その環境で最も新しい成功した deploy を、最後に成功した deploy と呼びます。
 
@@ -256,6 +259,7 @@ hash は、配置した七つの path に対して `sha256sum` を実行して�
 次の変更を行った場合は、deploy workflow を再実行します。
 
 - runtime ファイル
+- 任意の `roi_basis.yml`
 - `core-pin`
 - `uses`
 - `core_sha`
@@ -263,7 +267,7 @@ hash は、配置した七つの path に対して `sha256sum` を実行して�
 
 初回の deploy は第9節です。そのあとの変更も、同じ workflow で deploy します。
 
-1. 配置した runtime ファイル七つを更新するか、`core-pin`、`uses`、`core_sha` に新しい公開 SHA を書くか、Render の環境変数を変えます。新しい SHA も、第2節の futures read の条件を含みます。SHA を書く三か所は、同じ値のままです。
+1. 配置した runtime ファイル七つ、または任意の `roi_basis.yml` を更新するか、`core-pin`、`uses`、`core_sha` に新しい公開 SHA を書くか、Render の環境変数を変えます。新しい SHA も、第2節の futures read の条件を含みます。SHA を書く三か所は、同じ値のままです。
 2. Render のサービスは、すでに Live です。起動する前に、`GET /health` は `{"status":"ok"}` のままです。
 3. GitHub Actions の workflow `deploy` を、`workflow_dispatch` で一度実行します。`DEPLOY_ANALYTICS` は `true` のままです。
 4. 第10節の確認を、もう一度行います。
@@ -285,7 +289,15 @@ hash は、配置した七つの path に対して `sha256sum` を実行して�
 
 この手順では、ほかの呼び出し元のリポジトリは変更しません。
 
-## 14. Starter
+## 14. 費用
+
+ホストする Community deploy は、caller のアカウント上の GitHub Actions、Render の Web Service、Linux VM 一台を使います。これらの製品は課金を生むことがあります。購入した会場は任意で、health や `dry_run` には要りません。Control、Fundamental、Research は任意で、このリポジトリには公開されておらず、Core の起動にも要りません。
+
+## 15. この環境を止める
+
+このガイドは、別の caller のリポジトリを消しません。このホスト環境を止めるときは、`DEPLOY_ANALYTICS` を false にし、Render の Web Service を止め、この caller の Linux ホストは、その環境の所有者が削除を認めたあとだけ外します。secret の値は、GitHub と Render のアカウントが消すまで残ります。
+
+## 16. Starter
 
 | 項目 | このガイド | Buildbook |
 | --- | --- | --- |

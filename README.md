@@ -116,7 +116,7 @@ A deployment is ready for the [Strategy Integration Guide](docs/integration/STRA
 
 Each health result shows that the process answered.
 
-The public authority for that path is the [Community Deployment Guide](docs/COMMUNITY_DEPLOYMENT_GUIDE.md). Follow it through health validation with the public core and the deploy template.
+The public authority for that path is the [Community Deployment Guide](docs/COMMUNITY_DEPLOYMENT_GUIDE.md). Follow it through health validation with the public core and the deploy template. That Community Deployment path is the supported onboarding path. Control, Fundamental, and Research are not required for it and are not published in this repository.
 
 The Buildbook, included with Starter, is the detailed edition of that guide: checklists, screens, FAQ, and failure notes. It does not add a required fact.
 
