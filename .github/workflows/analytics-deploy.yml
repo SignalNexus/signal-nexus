@@ -17,8 +17,34 @@ on:
         type: string
       expected_strategies_blob:
         description: Git blob of the caller repository strategies file
-        required: true
+        required: false
         type: string
+        default: ""
+      instance_config_mode:
+        description: caller applies caller runtime files. preserve keeps the instance effective config.
+        required: false
+        type: string
+        default: preserve
+      operation_type:
+        description: application_upgrade preserves instance config. configuration_apply is a separate approved operation.
+        required: false
+        type: string
+        default: application_upgrade
+      configuration_apply_approved:
+        description: Must be true for configuration_apply. Application upgrade ignores this value.
+        required: false
+        type: string
+        default: "false"
+      target_instance:
+        description: Target instance identity for configuration_apply
+        required: false
+        type: string
+        default: ""
+      config_source:
+        description: Config source identity for configuration_apply
+        required: false
+        type: string
+        default: ""
       venues_manifest:
         description: Path to the venue manifest in the caller repository
         required: true
@@ -138,6 +164,12 @@ jobs:
       CADDY_SITE_ADDRESS: ${{ secrets.CADDY_SITE_ADDRESS }}
       RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
       RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+      INSTANCE_CONFIG_MODE: ${{ inputs.instance_config_mode }}
+      EXPECTED_STRATEGIES_BLOB: ${{ inputs.expected_strategies_blob }}
+      OPERATION_TYPE: ${{ inputs.operation_type }}
+      CONFIGURATION_APPLY_APPROVED: ${{ inputs.configuration_apply_approved }}
+      TARGET_INSTANCE: ${{ inputs.target_instance }}
+      CONFIG_SOURCE: ${{ inputs.config_source }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -146,8 +178,31 @@ jobs:
 
       - name: Require the deployment inputs
         run: |
+          operation="${OPERATION_TYPE:-application_upgrade}"
+          if [[ "$operation" == "application_upgrade" ]]; then
+            echo "INSTANCE_CONFIG_MODE=preserve" >> "$GITHUB_ENV"
+            mode=preserve
+          elif [[ "$operation" == "configuration_apply" ]]; then
+            if [[ "${CONFIGURATION_APPLY_APPROVED}" != "true" ]]; then
+              echo "configuration apply requires explicit approval" >&2
+              exit 1
+            fi
+            if [[ -z "${TARGET_INSTANCE}" || -z "${CONFIG_SOURCE}" ]]; then
+              echo "configuration apply requires target instance and config source identity" >&2
+              exit 1
+            fi
+            echo "INSTANCE_CONFIG_MODE=caller" >> "$GITHUB_ENV"
+            mode=caller
+          else
+            echo "operation_type must be application_upgrade or configuration_apply" >&2
+            exit 1
+          fi
           missing=0
-          for name in ANALYTICS_SSH_HOST ANALYTICS_SSH_USER CORE_DIRECTORY VENUE_DIRECTORY BUILTIN_VENUES ANALYTICS_SSH_HOST_FINGERPRINT RENDER_HEALTH_URL CADDY_SITE_ADDRESS RENDER_DEPLOY_HOOK RENDER_API_KEY; do
+          required="ANALYTICS_SSH_HOST ANALYTICS_SSH_USER CORE_DIRECTORY VENUE_DIRECTORY BUILTIN_VENUES ANALYTICS_SSH_HOST_FINGERPRINT RENDER_HEALTH_URL CADDY_SITE_ADDRESS"
+          if [[ "$mode" == "caller" ]]; then
+            required="$required RENDER_DEPLOY_HOOK RENDER_API_KEY"
+          fi
+          for name in $required; do
             if [[ -z "${!name}" ]]; then
               echo "$name is unset" >&2
               missing=1
@@ -169,7 +224,21 @@ jobs:
         working-directory: caller
         env:
           PYTHONPATH: ${{ github.workspace }}/core
-        run: python3 -m deploy.confirm_strategies config/strategies.yml ${{ inputs.expected_strategies_blob }}
+        run: |
+          mode="${INSTANCE_CONFIG_MODE:-caller}"
+          if [[ "$mode" != "caller" && "$mode" != "preserve" ]]; then
+            echo "instance_config_mode must be caller or preserve" >&2
+            exit 1
+          fi
+          if [[ "$mode" == "preserve" ]]; then
+            echo "preserve mode validates the instance effective config on the host"
+            exit 0
+          fi
+          if [[ -z "${EXPECTED_STRATEGIES_BLOB}" ]]; then
+            echo "expected_strategies_blob is required in caller mode" >&2
+            exit 1
+          fi
+          python3 -m deploy.confirm_strategies config/strategies.yml "$EXPECTED_STRATEGIES_BLOB"
 
       - name: Confirm Render health
         run: |
@@ -262,6 +331,47 @@ jobs:
           target="$ANALYTICS_SSH_USER@$ANALYTICS_SSH_HOST"
           ssh $ssh_opts "$target" "mkdir -p '$CORE_DIRECTORY'"
           config_names="locale.yml month_target.yml ops_schedule.yml protective_exit.yml strategies.yml strategy_results.yml venues.yml"
+          mode="${INSTANCE_CONFIG_MODE:-caller}"
+          if [[ "$mode" == "preserve" ]]; then
+            scp $ssh_opts core/deploy/remote_snapshot.py "$target:/tmp/remote_snapshot.py"
+            ssh $ssh_opts "$target" "python3 /tmp/remote_snapshot.py '$CORE_DIRECTORY' '$env_directory' /tmp/t79-instance-before.json"
+            scp $ssh_opts "$target:/tmp/t79-instance-before.json" "$RUNNER_TEMP/instance-before.json"
+            rsync -az --delete \
+              --exclude .git \
+              --exclude .venv \
+              --exclude .env \
+              --exclude __pycache__ \
+              --exclude .pytest_cache \
+              --exclude research/data \
+              --exclude config/locale.yml \
+              --exclude config/month_target.yml \
+              --exclude config/ops_schedule.yml \
+              --exclude config/protective_exit.yml \
+              --exclude config/strategies.yml \
+              --exclude config/strategy_results.yml \
+              --exclude config/venues.yml \
+              --exclude config/roi_basis.yml \
+              -e "ssh $ssh_opts" \
+              core/ "$target:$CORE_DIRECTORY/"
+            if [[ -s venueadd-bundle/imports.txt ]]; then
+              ssh $ssh_opts "$target" "sudo -n mkdir -p '$VENUE_DIRECTORY' && sudo -n chown -R '$ANALYTICS_SSH_USER:$ANALYTICS_SSH_USER' '$(dirname "$VENUE_DIRECTORY")'"
+              rsync -az --delete \
+                -e "ssh $ssh_opts" \
+                venueadd-bundle/trees/ "$target:/tmp/venueadd-trees/"
+              scp $ssh_opts venueadd-bundle/lock.txt venueadd-bundle/lock.no-deps venueadd-bundle/imports.txt "$target:/tmp/"
+              ssh $ssh_opts "$target" "command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh"
+              ssh $ssh_opts "$target" "export PATH=\"\$HOME/.local/bin:\$PATH\"; cd '$CORE_DIRECTORY' && .venv/bin/python -m deploy.venueadd.apply /tmp/venueadd-trees '$VENUE_DIRECTORY' .venv/bin/python /tmp/lock.txt /tmp/imports.txt"
+            fi
+            scp $ssh_opts "$RUNNER_TEMP/instance-before.json" "$target:/tmp/t79-instance-before.json"
+            ssh $ssh_opts "$target" "cd '$CORE_DIRECTORY' && PYTHONPATH='$CORE_DIRECTORY' .venv/bin/python -m deploy.instance_config validate --core-dir '$CORE_DIRECTORY' --env-dir '$env_directory'"
+            ssh $ssh_opts "$target" "cd '$CORE_DIRECTORY' && PYTHONPATH='$CORE_DIRECTORY' .venv/bin/python -m deploy.instance_config verify --core-dir '$CORE_DIRECTORY' --env-dir '$env_directory' --before /tmp/t79-instance-before.json"
+            if ! ssh $ssh_opts "$target" "chmod 600 '$env_directory/analytics.env' '$env_directory/site.env' && if [[ -f '$env_directory/arcus.env' ]]; then chmod 600 '$env_directory/arcus.env'; fi && if [[ -f '$env_directory/mexc.env' ]]; then chmod 600 '$env_directory/mexc.env'; fi && CORE_DIRECTORY='$CORE_DIRECTORY' ENV_DIRECTORY='$env_directory' SERVICE_USER='$ANALYTICS_SSH_USER' CORE_SHA='${{ inputs.core_sha }}' BUILTIN_VENUES='$BUILTIN_VENUES' bash '$CORE_DIRECTORY/deploy/analytics-vm.sh'"; then
+              echo "preserve deploy failed; instance config was not replaced" >&2
+              exit 1
+            fi
+            ssh $ssh_opts "$target" "cd '$CORE_DIRECTORY' && PYTHONPATH='$CORE_DIRECTORY' .venv/bin/python -m deploy.instance_config verify --core-dir '$CORE_DIRECTORY' --env-dir '$env_directory' --before /tmp/t79-instance-before.json"
+            exit 0
+          fi
           : > "$RUNNER_TEMP/config-mtime"
           for name in $config_names; do
             config_mtime="$(ssh $ssh_opts "$target" "stat -c %Y '$CORE_DIRECTORY/config/$name'")"
@@ -543,7 +653,7 @@ jobs:
             for name in $config_names; do
               ssh $ssh_opts "$target" "test -s '$CORE_DIRECTORY/config/$name.prev' && cp -a '$CORE_DIRECTORY/config/$name.prev' '$CORE_DIRECTORY/config/$name'" || true
             done
-            ssh $ssh_opts "$target" "CORE_DIRECTORY='$CORE_DIRECTORY' ENV_DIRECTORY='$env_directory' SERVICE_USER='$ANALYTICS_SSH_USER' BUILTIN_VENUES='$BUILTIN_VENUES' bash '$CORE_DIRECTORY/deploy/analytics-vm.sh'" || true
+            ssh $ssh_opts "$target" "CORE_DIRECTORY='$CORE_DIRECTORY' ENV_DIRECTORY='$env_directory' SERVICE_USER='$ANALYTICS_SSH_USER' CORE_SHA='${{ inputs.core_sha }}' BUILTIN_VENUES='$BUILTIN_VENUES' bash '$CORE_DIRECTORY/deploy/analytics-vm.sh'" || true
             CONFIG_SHA_FILE="$RUNNER_TEMP/config-shas.txt" RENDER_STAGE_MODE=rollback python3 "$RUNNER_TEMP/render_stage.py" || true
           }
           promoted=0
@@ -560,7 +670,7 @@ jobs:
             promoted=1
             echo "$name promoted"
           done
-          if ! ssh $ssh_opts "$target" "chmod 600 '$env_directory/analytics.env' '$env_directory/site.env' && if [[ -f '$env_directory/arcus.env' ]]; then chmod 600 '$env_directory/arcus.env'; fi && if [[ -f '$env_directory/mexc.env' ]]; then chmod 600 '$env_directory/mexc.env'; fi && echo preflight && systemctl is-active caddy || true && systemctl is-active signal-nexus-analytics-api || true && systemctl is-active signal-nexus-analytics-importer || true && ps -ef | grep -E 'apt-get|dpkg|analytics-vm.sh' | grep -v grep || true && if ! systemctl is-active --quiet caddy; then echo 'caddy is down; restarting the current unit'; sudo -n systemctl restart caddy || true; systemctl is-active caddy || true; sudo -n journalctl -u caddy -n 40 --no-pager || true; fi && CORE_DIRECTORY='$CORE_DIRECTORY' ENV_DIRECTORY='$env_directory' SERVICE_USER='$ANALYTICS_SSH_USER' BUILTIN_VENUES='$BUILTIN_VENUES' bash '$CORE_DIRECTORY/deploy/analytics-vm.sh'"; then
+          if ! ssh $ssh_opts "$target" "chmod 600 '$env_directory/analytics.env' '$env_directory/site.env' && if [[ -f '$env_directory/arcus.env' ]]; then chmod 600 '$env_directory/arcus.env'; fi && if [[ -f '$env_directory/mexc.env' ]]; then chmod 600 '$env_directory/mexc.env'; fi && echo preflight && systemctl is-active caddy || true && systemctl is-active signal-nexus-analytics-api || true && systemctl is-active signal-nexus-analytics-importer || true && ps -ef | grep -E 'apt-get|dpkg|analytics-vm.sh' | grep -v grep || true && if ! systemctl is-active --quiet caddy; then echo 'caddy is down; restarting the current unit'; sudo -n systemctl restart caddy || true; systemctl is-active caddy || true; sudo -n journalctl -u caddy -n 40 --no-pager || true; fi && CORE_DIRECTORY='$CORE_DIRECTORY' ENV_DIRECTORY='$env_directory' SERVICE_USER='$ANALYTICS_SSH_USER' CORE_SHA='${{ inputs.core_sha }}' BUILTIN_VENUES='$BUILTIN_VENUES' bash '$CORE_DIRECTORY/deploy/analytics-vm.sh'"; then
             restore_config
             exit 1
           fi

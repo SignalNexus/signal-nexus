@@ -132,14 +132,21 @@ def _note_fill_locked(
         )
         current = load_strategy_lots(connection, venue).get(strategy_id, Decimal("0"))
         updated = current - delta if closing else current + delta
+        # 約定に既にある分は、初回の記録でまた足さない。
+        add = _outside_ledger(connection, venue, order_key, lifetime, delta)
+        if not closing and delta > 0 and add == 0:
+            opened = _reconstructed_open(connection, venue, strategy_id)
+            if opened is not None:
+                if current >= opened:
+                    updated = current
+                elif updated > opened:
+                    updated = opened
         if updated <= 0:
             updated = Decimal("0")
         save_strategy_lot(connection, venue, strategy_id, updated)
         save_applied_fill(connection, venue, order_key, lifetime)
         if exchange_order_id and exchange_order_id != order_key:
             save_applied_fill(connection, venue, exchange_order_id, filled)
-        # 約定に既にある分は、初回の記録でまた足さない。
-        add = _outside_ledger(connection, venue, order_key, lifetime, delta)
         if add > 0 and closing:
             record_close_gap(connection, venue, strategy_id, add)
         elif add > 0:
@@ -434,6 +441,9 @@ def books_differ(own: Decimal, others: Decimal, account: Decimal, step: Decimal 
 
 def close_hold(venue: str, strategy_id: str, own: Decimal, account: Decimal | None, step: Decimal | None) -> str | None:
     # 口座が読めない、または他戦略の台帳が読めないときは止めない。
+    # この戦略の決済数量がゼロなら、口座が開いていても追加の COVER は送らない。
+    if own <= 0:
+        return "position already flat"
     if account is None:
         return None
     others = _peer_open(venue, strategy_id)
@@ -442,6 +452,13 @@ def close_hold(venue: str, strategy_id: str, own: Decimal, account: Decimal | No
     if books_differ(own, others, account, step):
         return BOOK_DIFFERS
     return None
+
+
+def end_read(connection) -> None:
+    # ロット照会のあと取引所待ちに入る前に、idle-in-transaction を残さない。
+    if connection is None or getattr(connection, "autocommit", False):
+        return
+    connection.commit()
 
 
 def sized_close(venue: str, strategy_id: str, own: Decimal, account: Decimal | None) -> Decimal:
@@ -455,6 +472,18 @@ def sized_close(venue: str, strategy_id: str, own: Decimal, account: Decimal | N
             return own
         return account
     return attributable(own, others, account)
+
+
+def _reconstructed_open(connection, venue: str, strategy_id: str) -> Decimal | None:
+    try:
+        from app.analytics.report import fill_view_from_row, reconstructed_open_quantity
+        from app.analytics.schema import load_strategy_fills
+
+        rows = load_strategy_fills(connection, venue, strategy_id)
+        fills = [fill_view_from_row(row) for row in rows]
+        return reconstructed_open_quantity(fills, venue, strategy_id)
+    except Exception:
+        return None
 
 
 def _outside_ledger(connection, venue: str, order_key: str, filled: Decimal, delta: Decimal) -> Decimal:
@@ -562,6 +591,8 @@ def _position_book(venue: str, strategy_id: str) -> PositionBook | None:
             if measured is None:
                 return None
             opened, ingested_closes, ingested_opens = measured
+            if not getattr(connection, "autocommit", False):
+                connection.commit()
         return PositionBook(opened, close_applied, ingested_closes, open_applied, ingested_opens)
     except Exception:
         logger.warning("close quantity kept the lot")
@@ -966,6 +997,13 @@ def _sync_arcus() -> None:
     refresh_arcus_from_store()
 
 
+def _fills_show_flat(connection, venue: str, strategy_id: str) -> bool:
+    opened = _reconstructed_open(connection, venue, strategy_id)
+    if opened is None:
+        return True
+    return opened <= 0
+
+
 def _sync_stop(connection, venue: str, strategy_id: str, updated: Decimal, closing: bool, *, filled: Decimal, fill_price: Decimal | None, protect: bool) -> None:
     from app.execution.protective_journal import drop_pending_since, pending_mark
 
@@ -983,7 +1021,9 @@ def _sync_stop(connection, venue: str, strategy_id: str, updated: Decimal, closi
                 from app.execution.protective_stop import arm_from_fill, stop_is_active
 
                 if filled > 0 or not stop_is_active(connection, venue, strategy_id):
-                    arm_from_fill(connection, venue, strategy_id, fill_price)
+                    # 再処理で数量が増えないときは、履歴が建玉を示す場合だけ戻す。
+                    if filled > 0 or not _fills_show_flat(connection, venue, strategy_id):
+                        arm_from_fill(connection, venue, strategy_id, fill_price)
         except Exception:
             connection.execute("ROLLBACK TO SAVEPOINT protective_stop")
             drop_pending_since(mark)

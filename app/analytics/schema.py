@@ -99,6 +99,9 @@ STATEMENTS = (
     ALTER TABLE fills ADD COLUMN IF NOT EXISTS config_version_id text
     """,
     """
+    ALTER TABLE fills ADD COLUMN IF NOT EXISTS strategy_definition_version text
+    """,
+    """
     ALTER TABLE fills DROP CONSTRAINT IF EXISTS fills_venue_check
     """,
     """
@@ -312,7 +315,7 @@ def create_schema(connection) -> None:
                 _ensure_statement(connection, statement)
         # 既存の fills には、後から足した列だけを足す。CREATE INDEX は繰り返さない。
         if _relation_exists(connection, "fills"):
-            for column in ("strategy_version", "config_version_id"):
+            for column in ("strategy_version", "config_version_id", "strategy_definition_version"):
                 if not _column_exists(connection, "fills", column):
                     connection.execute(
                         f"ALTER TABLE fills ADD COLUMN IF NOT EXISTS {column} text"
@@ -477,7 +480,15 @@ def insert_fill(
     ignore_conflict: bool = False,
     strategy_version: str | None = None,
     config_version_id: str | None = None,
+    strategy_definition_version: str | None = None,
 ) -> bool:
+    from app.execution.evidence_writer import attach_fill_versions, writer_enabled
+
+    if writer_enabled() and strategy_definition_version is None and strategy_version is None:
+        attached = attach_fill_versions({"strategy_name": strategy_name})
+        strategy_version = attached["strategy_version"]
+        config_version_id = attached["config_version_id"]
+        strategy_definition_version = attached["strategy_definition_version"]
     statement = """
         INSERT INTO fills (
             trade_id,
@@ -499,7 +510,8 @@ def insert_fill(
             client_order_id,
             venue,
             strategy_version,
-            config_version_id
+            config_version_id,
+            strategy_definition_version
         )
         VALUES (
             %(trade_id)s,
@@ -521,7 +533,8 @@ def insert_fill(
             %(client_order_id)s,
             %(venue)s,
             %(strategy_version)s,
-            %(config_version_id)s
+            %(config_version_id)s,
+            %(strategy_definition_version)s
         )
         """
     if ignore_conflict:
@@ -547,8 +560,9 @@ def insert_fill(
             "signal_price": signal_price,
             "client_order_id": client_order_id,
             "venue": venue,
-            "strategy_version": strategy_version,
+            "strategy_version": strategy_definition_version or strategy_version,
             "config_version_id": config_version_id,
+            "strategy_definition_version": strategy_definition_version or strategy_version,
         },
     )
     if ignore_conflict and fee_asset:
@@ -694,7 +708,8 @@ _FILL_COLUMNS = """
             venue,
             exchange_client_order_id,
             strategy_version,
-            config_version_id
+            config_version_id,
+            strategy_definition_version
 """
 
 

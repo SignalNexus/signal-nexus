@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -13,6 +14,38 @@ import yaml
 logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 5
+_liveness_lock = Lock()
+_liveness = {
+    "started_at": None,
+    "finished_at": None,
+    "last_success_at": None,
+    "success_count": 0,
+    "failure_count": 0,
+    "last_error": None,
+    "duration_ms": None,
+    "retire_ms": None,
+    "load_ms": None,
+    "marks_ms": None,
+    "evaluate_ms": None,
+    "stop_count": None,
+    "evaluated_count": None,
+    "mark_pair_count": None,
+    "mark_ok_count": None,
+    "mark_fail_count": None,
+}
+_cycle_stats = {
+    "retire_ms": None,
+    "load_ms": None,
+    "marks_ms": None,
+    "evaluate_ms": None,
+    "stop_count": None,
+    "evaluated_count": None,
+    "mark_pair_count": None,
+    "mark_ok_count": None,
+    "mark_fail_count": None,
+}
+_mark_client = None
+_mark_client_lock = Lock()
 
 _held: ContextVar[dict | None] = ContextVar("protective_stop_hold", default=None)
 _skip_lock = Lock()
@@ -399,10 +432,16 @@ def retire_disabled(connection) -> None:
 
 def fresh_marks(pairs: set[tuple[str, str]]) -> dict[tuple[str, str], Decimal]:
     found = {}
+    failed = 0
     for pair in pairs:
         price = _read_mark(*pair)
         if price is not None and price > 0:
             found[pair] = price
+        else:
+            failed += 1
+    _cycle_stats["mark_pair_count"] = len(pairs)
+    _cycle_stats["mark_ok_count"] = len(found)
+    _cycle_stats["mark_fail_count"] = failed
     return found
 
 
@@ -427,17 +466,70 @@ def cycle(
         submit = submit_close
     if forward is None:
         forward = forward_copy
+    started = time.perf_counter()
     retire_disabled(connection)
+    retired = time.perf_counter()
     rows = load_active(connection)
     _commit(connection)
+    loaded = time.perf_counter()
     prices = fresh_marks({(row.symbol, row.venue) for row in rows}) if marks is None else marks
+    marked = time.perf_counter()
     events = []
+    evaluated = 0
     for row in rows:
+        evaluated += 1
         outcome = _evaluate_row(connection, row, prices, kill, submit, forward)
         if outcome:
             events.append(outcome)
+    evaluated_at = time.perf_counter()
     _commit(connection)
+    _cycle_stats["retire_ms"] = int((retired - started) * 1000)
+    _cycle_stats["load_ms"] = int((loaded - retired) * 1000)
+    _cycle_stats["marks_ms"] = 0 if marks is not None else int((marked - loaded) * 1000)
+    _cycle_stats["evaluate_ms"] = int((evaluated_at - marked) * 1000)
+    _cycle_stats["stop_count"] = len(rows)
+    _cycle_stats["evaluated_count"] = evaluated
+    if marks is not None:
+        _cycle_stats["mark_pair_count"] = len(marks)
+        _cycle_stats["mark_ok_count"] = len(marks)
+        _cycle_stats["mark_fail_count"] = 0
     return events
+
+
+def cycle_liveness() -> dict:
+    with _liveness_lock:
+        return dict(_liveness)
+
+
+def cycle_stats() -> dict:
+    return dict(_cycle_stats)
+
+
+def _record_cycle(started: datetime, finished: datetime, error: Exception | None) -> None:
+    duration_ms = int((finished - started).total_seconds() * 1000)
+    with _liveness_lock:
+        _liveness["started_at"] = started.isoformat()
+        _liveness["finished_at"] = finished.isoformat()
+        _liveness["duration_ms"] = duration_ms
+        for key in _cycle_stats:
+            _liveness[key] = _cycle_stats[key]
+        if error is None:
+            _liveness["last_success_at"] = finished.isoformat()
+            _liveness["success_count"] = int(_liveness["success_count"]) + 1
+            _liveness["last_error"] = None
+        else:
+            _liveness["failure_count"] = int(_liveness["failure_count"]) + 1
+            _liveness["last_error"] = type(error).__name__
+    path = os.environ.get("PROTECTIVE_CYCLE_LIVENESS_PATH", "").strip()
+    if not path:
+        return
+    try:
+        Path(path).write_text(
+            __import__("json").dumps(cycle_liveness(), indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except Exception:
+        logger.warning("protective cycle liveness was not stored")
 
 
 def watch_forever(sleeper, *, cycles: int | None = None) -> None:
@@ -449,10 +541,16 @@ def watch_forever(sleeper, *, cycles: int | None = None) -> None:
         ran += 1
         if not configured():
             continue
+        started = datetime.now(timezone.utc)
         try:
             _cycle_once()
-        except Exception:
-            logger.warning("protective stop cycle failed")
+            finished = datetime.now(timezone.utc)
+            _record_cycle(started, finished, None)
+            logger.info("protective stop cycle ok")
+        except Exception as exc:
+            finished = datetime.now(timezone.utc)
+            _record_cycle(started, finished, exc)
+            logger.warning("protective stop cycle failed", exc_info=True)
 
 
 def submit_close(strategy, action: str, client_order_id: str):
@@ -477,9 +575,16 @@ def submit_close(strategy, action: str, client_order_id: str):
         if not held.get("acquired"):
             return LiveResult("not_sent", False, "close lock held")
     try:
-        result = _dispatch_close(strategy, action, client_order_id)
+        from app.execution.live import closing_order
+
+        with closing_order(client_order_id):
+            result = _dispatch_close(strategy, action, client_order_id)
     except Exception:
-        finish(strategy.venue, client_order_id, LiveResult("order_failed", True, "order result unknown"))
+        failed = LiveResult("order_failed", True, "order result unknown")
+        finish(strategy.venue, client_order_id, failed)
+        from app.execution.close_retry import note_if_unfinished
+
+        note_if_unfinished(strategy, action, failed, client_order_id)
         raise
     finally:
         if lifecycle_enabled():
@@ -554,6 +659,8 @@ def _evaluate_row(connection, row: StopRow, marks, kill: bool, submit, forward) 
         if _lot(connection, row) <= 0:
             _set_status(connection, row, "closed")
         return None
+    if _lot(connection, row) <= 0:
+        return None
     mark = marks.get((row.symbol, row.venue))
     chosen = None if mark is None else choose_trigger(row, mark)
     if mark is None or chosen is None:
@@ -616,10 +723,13 @@ def _evaluate_row(connection, row: StopRow, marks, kill: bool, submit, forward) 
     action = exit_action(bound)
     try:
         with holding_exit() as box:
-            result = submit(bound, action, client_order_id)
-            if result.follow_up is not None:
-                _store_audit(connection, _message(row, "order_accepted", action, bound, reason_text(level, mark, trigger=trigger)), forward)
-                result.follow_up()
+            from app.execution.live import closing_order
+
+            with closing_order(client_order_id):
+                result = submit(bound, action, client_order_id)
+                if result.follow_up is not None:
+                    _store_audit(connection, _message(row, "order_accepted", action, bound, reason_text(level, mark, trigger=trigger)), forward)
+                    result.follow_up()
     except Exception:
         logger.warning("protective stop exit failed")
         _store_audit(
@@ -845,6 +955,8 @@ def _cycle_once() -> None:
     committed = False
     try:
         create_schema(connection)
+        # Schema setup must not keep a transaction open across the mark reads.
+        _commit(connection)
         cycle(connection)
         _commit(connection)
         committed = True
@@ -904,27 +1016,47 @@ def _decimal(value) -> Decimal:
     return value if isinstance(value, Decimal) else Decimal(str(value))
 
 
-def _read_mark(symbol: str, venue: str) -> Decimal | None:
+def _mark_http():
+    # Public mark reads must reuse one client. A new client per pair
+    # adds handshake delay to every protective cycle.
+    global _mark_client
+    with _mark_client_lock:
+        if _mark_client is None:
+            import httpx
+
+            _mark_client = httpx.Client(timeout=2.5)
+        return _mark_client
+
+
+def _public_get(url: str, params: dict, timeout: float = 2.5):
     import httpx
 
+    getter = httpx.get
+    if getattr(getter, "__module__", "") != "httpx":
+        return getter(url, params=params, timeout=timeout)
+    return _mark_http().get(url, params=params, timeout=timeout)
+
+
+def _read_mark(symbol: str, venue: str) -> Decimal | None:
     try:
         if venue == "mexc_futures":
-            response = httpx.get(
+            response = _public_get(
                 "https://contract.mexc.com/api/v1/contract/ticker",
-                params={"symbol": symbol.replace("/", "_")},
-                timeout=2.5,
+                {"symbol": symbol.replace("/", "_")},
             )
         elif venue == "mexc_spot":
-            response = httpx.get(
+            response = _public_get(
                 "https://api.mexc.com/api/v3/ticker/price",
-                params={"symbol": symbol.replace("/", "")},
-                timeout=2.5,
+                {"symbol": symbol.replace("/", "")},
             )
         elif venue == "arcus":
-            response = httpx.get(
+            from app.execution.arcus import MARKETS
+
+            mapped = MARKETS.get(symbol)
+            market = mapped[1] if mapped is not None else symbol.replace("/", "-")
+            response = _public_get(
                 "https://api.arcus.xyz/v1/markets",
-                params={"market": symbol.replace("/", "-")},
-                timeout=2.5,
+                {"market": market},
             )
         else:
             from app.execution.venue_port import port_for

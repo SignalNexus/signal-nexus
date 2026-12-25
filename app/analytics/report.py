@@ -26,6 +26,7 @@ class FillView:
     record_type: str = "unknown"
     strategy_version: str | None = None
     config_version_id: str | None = None
+    strategy_definition_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,10 @@ def _risex_sides(fills: list[FillView], given: dict[str, str] | None) -> dict[st
         return {}
     try:
         create_schema(connection)
-        return load_risex_reference_sides(connection, wanted)
+        rows = load_risex_reference_sides(connection, wanted)
+        if not getattr(connection, "autocommit", False):
+            connection.commit()
+        return rows
     except Exception:
         return {}
     finally:
@@ -314,6 +318,7 @@ def fill_view_from_row(row: tuple) -> FillView:
         record_type=__import__("app.analytics.record_type", fromlist=["classify_record_type"]).classify_record_type(row[0]),
         strategy_version=row[14] if len(row) > 14 and row[14] else None,
         config_version_id=row[15] if len(row) > 15 and row[15] else None,
+        strategy_definition_version=row[16] if len(row) > 16 and row[16] else (row[14] if len(row) > 14 and row[14] else None),
     )
 
 
@@ -628,7 +633,9 @@ def attach_live_comparison_evidence(rows: list[dict], fills: list[FillView]) -> 
             fee_counts[asset] += 1
         first = min((fill.filled_at for fill in items), default=None)
         last = max((fill.filled_at for fill in items), default=None)
-        strategy_version, strategy_source = _stored_version([fill.strategy_version for fill in items])
+        strategy_version, strategy_source = _stored_version(
+            [fill.strategy_definition_version or fill.strategy_version for fill in items]
+        )
         config_version, config_source = _stored_version([fill.config_version_id for fill in items])
         if strategy_source == "stored_fill_version" and config_source == "stored_fill_version":
             live_version_source = "stored_fill_version"
@@ -645,6 +652,7 @@ def attach_live_comparison_evidence(rows: list[dict], fills: list[FillView]) -> 
                 "data_availability_end": None if last is None else last.isoformat(),
                 "comparison_window": "unknown",
                 "strategy_version": strategy_version,
+                "strategy_definition_version": strategy_version,
                 "config_version_id": config_version,
                 "live_version_source": live_version_source,
                 "past_fills_bound_to_current_config": False,

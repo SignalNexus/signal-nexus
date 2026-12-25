@@ -53,6 +53,44 @@ def source_commit(explicit: str | None = None) -> str:
     return env or "unknown"
 
 
+def _definition_fields(strategy_id: str, strategy, versions: dict[str, str]) -> dict:
+    from app.execution.definition_version import resolve_live_definition
+
+    resolved = resolve_live_definition(strategy_id)
+    explicit = versions.get(strategy_id) or getattr(strategy, "strategy_version", None)
+    definition_resolution = resolved["definition_resolution"]
+    if resolved["strategy_definition_version"] != "unknown":
+        definition_version = resolved["strategy_definition_version"]
+        definition_hash = resolved["definition_hash"]
+        definition_source = resolved["definition_source"]
+        definition_source_kind = resolved["definition_source_kind"]
+    elif explicit not in (None, "", "unknown"):
+        definition_version = str(explicit)
+        definition_hash = "unknown"
+        definition_source = "explicit"
+        definition_source_kind = "explicit"
+        definition_resolution = "explicit"
+    else:
+        definition_version = "unknown"
+        definition_hash = "unknown"
+        definition_source = "unknown"
+        definition_source_kind = "unknown"
+    if definition_version in {strategy_id, "cfg"} or str(definition_version).startswith("cfg-"):
+        definition_version = "unknown"
+        definition_hash = "unknown"
+        definition_source = "unknown"
+        definition_source_kind = "unknown"
+        definition_resolution = "definition_version_rejected"
+    return {
+        "strategy_definition_version": definition_version,
+        "strategy_version": definition_version,
+        "definition_hash": definition_hash,
+        "definition_source": definition_source,
+        "definition_source_kind": definition_source_kind,
+        "definition_resolution": definition_resolution,
+    }
+
+
 def build_receipts(
     *,
     strategies: dict,
@@ -71,6 +109,7 @@ def build_receipts(
         deployments = getattr(strategy, "deployments", ()) or ()
         if not deployments:
             deployments = (strategy,)
+        definition = _definition_fields(strategy_id, strategy, versions)
         for deployment in deployments:
             payload = {
                 "receipt_id": str(uuid4()),
@@ -78,7 +117,12 @@ def build_receipts(
                 "config_hash": digest,
                 "loaded_at": stamp,
                 "strategy_id": strategy_id,
-                "strategy_version": versions.get(strategy_id) or getattr(strategy, "strategy_version", None) or "unknown",
+                "strategy_version": definition["strategy_version"],
+                "strategy_definition_version": definition["strategy_definition_version"],
+                "definition_hash": definition["definition_hash"],
+                "definition_source": definition["definition_source"],
+                "definition_source_kind": definition["definition_source_kind"],
+                "definition_resolution": definition["definition_resolution"],
                 "venue": getattr(deployment, "venue", getattr(strategy, "venue", "unknown")),
                 "direction": getattr(strategy, "side", "unknown") or "unknown",
                 "effective_size": str(getattr(deployment, "size_quote", getattr(strategy, "size_quote", "unknown"))),
@@ -90,6 +134,7 @@ def build_receipts(
                 "direction": payload["direction"],
                 "effective_size": payload["effective_size"],
                 "config_version_id": version,
+                "strategy_definition_version": payload["strategy_definition_version"],
             }
             payload["evidence_hash"] = sha256_hex({key: payload[key] for key in payload if key != "evidence_hash"})
             rows.append(payload)
@@ -118,6 +163,18 @@ def verify_receipt(receipt: dict) -> dict:
         raise ReceiptRejection("receipt_tampered")
     if receipt["config_version_id"] != config_version_id(receipt["config_hash"]):
         raise ReceiptRejection("version_hash_mismatch")
+    definition_version = receipt.get("strategy_definition_version") or receipt.get("strategy_version") or "unknown"
+    if receipt.get("strategy_definition_version") not in (None, "") and receipt.get("strategy_version") not in (None, ""):
+        if receipt["strategy_definition_version"] != receipt["strategy_version"]:
+            raise ReceiptRejection("definition_alias_mismatch")
+    if definition_version != "unknown" and not str(definition_version).startswith("def-"):
+        if definition_version == receipt.get("strategy_id") or definition_version == receipt.get("config_version_id"):
+            raise ReceiptRejection("definition_version_not_from_source")
+    if definition_version != "unknown" and receipt.get("definition_hash") not in (None, "", "unknown"):
+        from app.execution.definition_version import definition_version_id
+
+        if definition_version_id(receipt["definition_hash"]) != definition_version:
+            raise ReceiptRejection("definition_hash_mismatch")
     return receipt
 
 
@@ -153,7 +210,10 @@ def current_loaded_receipt(strategy_id: str | None, venue: str | None = None) ->
     matches = [row for (sid, _venue), row in _CURRENT_RECEIPTS.items() if sid == strategy_id]
     if not matches:
         return None
-    versions = {(row.get("config_version_id"), row.get("strategy_version")) for row in matches}
+    versions = {
+        (row.get("config_version_id"), row.get("strategy_definition_version") or row.get("strategy_version"))
+        for row in matches
+    }
     if len(versions) != 1:
         return None
     return dict(matches[0])
@@ -191,7 +251,8 @@ def bind_order(*, receipt: dict, order: dict) -> dict:
         raise ReceiptRejection("missing_correlation_id")
     bound = dict(order)
     bound["strategy_id"] = receipt["strategy_id"]
-    bound["strategy_version"] = receipt.get("strategy_version") or "unknown"
+    bound["strategy_version"] = receipt.get("strategy_definition_version") or receipt.get("strategy_version") or "unknown"
+    bound["strategy_definition_version"] = bound["strategy_version"]
     bound["config_version_id"] = receipt["config_version_id"]
     bound["venue"] = receipt["venue"]
     bound["direction"] = receipt["direction"]
@@ -213,7 +274,8 @@ def bind_fill(*, receipt: dict, order: dict, fill: dict) -> dict:
         raise ReceiptRejection("order_fill_mismatch")
     bound = dict(fill)
     bound["strategy_id"] = receipt["strategy_id"]
-    bound["strategy_version"] = receipt.get("strategy_version") or "unknown"
+    bound["strategy_version"] = receipt.get("strategy_definition_version") or receipt.get("strategy_version") or "unknown"
+    bound["strategy_definition_version"] = bound["strategy_version"]
     bound["config_version_id"] = receipt["config_version_id"]
     bound["venue"] = receipt["venue"]
     bound["direction"] = receipt["direction"]
@@ -237,7 +299,8 @@ def remember_event(kind: str, event_id: str) -> None:
 def analytics_compatible_read_model(*, receipt: dict, order: dict, fill: dict, correlated: dict) -> dict:
     return {
         "strategy_id": receipt["strategy_id"],
-        "strategy_version": receipt.get("strategy_version") or "unknown",
+        "strategy_version": receipt.get("strategy_definition_version") or receipt.get("strategy_version") or "unknown",
+        "strategy_definition_version": receipt.get("strategy_definition_version") or receipt.get("strategy_version") or "unknown",
         "venue": receipt["venue"],
         "direction": receipt["direction"],
         "config_version_id": receipt["config_version_id"],
@@ -284,9 +347,9 @@ def correlate_order_fill(
         raise ReceiptRejection("missing_config_version")
     if order_version != receipt["config_version_id"] or fill_version != receipt["config_version_id"]:
         raise ReceiptRejection("wrong_version")
-    receipt_strategy_version = receipt.get("strategy_version") or "unknown"
-    order_strategy_version = order.get("strategy_version") or "unknown"
-    fill_strategy_version = fill.get("strategy_version") or "unknown"
+    receipt_strategy_version = receipt.get("strategy_definition_version") or receipt.get("strategy_version") or "unknown"
+    order_strategy_version = order.get("strategy_definition_version") or order.get("strategy_version") or "unknown"
+    fill_strategy_version = fill.get("strategy_definition_version") or fill.get("strategy_version") or "unknown"
     if order_strategy_version != receipt_strategy_version or fill_strategy_version != receipt_strategy_version:
         raise ReceiptRejection("wrong_strategy_version")
     if order.get("strategy_id") not in (None, receipt["strategy_id"]) and order.get("strategy_id") != receipt["strategy_id"]:
@@ -297,7 +360,8 @@ def correlate_order_fill(
         "verified": True,
         "receipt_id": receipt["receipt_id"],
         "config_version_id": receipt["config_version_id"],
-        "strategy_version": receipt.get("strategy_version") or "unknown",
+        "strategy_version": receipt.get("strategy_definition_version") or receipt.get("strategy_version") or "unknown",
+        "strategy_definition_version": receipt.get("strategy_definition_version") or receipt.get("strategy_version") or "unknown",
         "order_correlation_id": order_id,
         "fill_correlation_id": fill_id,
         "strategy_id": receipt["strategy_id"],

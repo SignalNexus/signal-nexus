@@ -272,7 +272,8 @@ def _comparability(source: dict | None, back: dict | None) -> tuple[bool, list[s
             reasons.append("pnl_unit_not_usdt")
         if back.get("capital_basis") == "assumed_order_quote_10" and "capital_basis_mismatch" not in reasons:
             reasons.append("capital_basis_mismatch")
-        if back.get("strategy_version") in (None, "", "unknown") and "strategy_version_unknown" not in reasons:
+        back_definition = back.get("strategy_definition_version") or back.get("strategy_version")
+        if back_definition in (None, "", "unknown") and "strategy_version_unknown" not in reasons:
             reasons.append("strategy_version_unknown")
         if back.get("config_version_id") in (None, "", "unknown") and "configuration_version_unknown" not in reasons:
             reasons.append("configuration_version_unknown")
@@ -287,8 +288,8 @@ def _comparability(source: dict | None, back: dict | None) -> tuple[bool, list[s
             source.get("period_start") != back.get("period_start") or source.get("period_end") != back.get("period_end")
         ):
             reasons.append("period_mismatch")
-        live_version = source.get("strategy_version")
-        back_version = None if not back else back.get("strategy_version")
+        live_version = source.get("strategy_definition_version") or source.get("strategy_version")
+        back_version = None if not back else (back.get("strategy_definition_version") or back.get("strategy_version"))
         if live_version in (None, "", "unknown"):
             reasons.append("live_strategy_version_unknown")
         elif back_version not in (None, "", "unknown") and live_version != back_version:

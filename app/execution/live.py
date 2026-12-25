@@ -89,6 +89,15 @@ def order_deferred() -> Iterator[None]:
         _order_deferred.reset(token)
 
 
+@contextmanager
+def closing_order(client_order_id: str) -> Iterator[None]:
+    token = _closing_order_id.set(client_order_id or "")
+    try:
+        yield
+    finally:
+        _closing_order_id.reset(token)
+
+
 def orders_are_deferred() -> bool:
     return _order_deferred.get()
 
@@ -154,12 +163,11 @@ def report_order_result(strategy, action: str, result: "LiveResult") -> None:
                 venue=strategy.venue,
             )
         )
+        _note_unfinished_close(strategy, action, result)
         return
     if result.status == "order_failed":
         send_audit(order_failed(strategy.strategy_id, result.reason, venue=strategy.venue))
-        from app.execution.close_retry import note_if_unfinished
-
-        note_if_unfinished(strategy, action, result, _closing_order_id.get())
+        _note_unfinished_close(strategy, action, result)
         return
     send_audit(
         order_success(
@@ -173,6 +181,12 @@ def report_order_result(strategy, action: str, result: "LiveResult") -> None:
             realized=result.realized,
         )
     )
+
+
+def _note_unfinished_close(strategy, action: str, result: "LiveResult") -> None:
+    from app.execution.close_retry import note_if_unfinished
+
+    note_if_unfinished(strategy, action, result, _closing_order_id.get())
 
 
 def clear_live_state() -> None:

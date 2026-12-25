@@ -530,6 +530,8 @@ def _accept_then(strategy, action: str, client_order_id: str, work):
         }
 
     def run() -> None:
+        from app.execution.live import closing_order
+
         try:
             blocked = entry_block_reason(strategy, action)
             if blocked is None:
@@ -539,13 +541,14 @@ def _accept_then(strategy, action: str, client_order_id: str, work):
             if blocked:
                 result = LiveResult("not_sent", False, blocked)
             else:
-                result = work()
-                follow = result.follow_up
-                if follow is not None:
-                    follow()
-                if follow is not None and result.reports_follow_up:
-                    finish(strategy.venue, client_order_id, result)
-                    return
+                with closing_order(client_order_id):
+                    result = work()
+                    follow = result.follow_up
+                    if follow is not None:
+                        follow()
+                    if follow is not None and result.reports_follow_up:
+                        finish(strategy.venue, client_order_id, result)
+                        return
             report_order_result(
                 strategy,
                 action,
@@ -1025,6 +1028,7 @@ def _fill_view(row: tuple) -> FillView:
         record_type=__import__("app.analytics.record_type", fromlist=["classify_record_type"]).classify_record_type(row[0]),
         strategy_version=row[14] if len(row) > 14 and row[14] else None,
         config_version_id=row[15] if len(row) > 15 and row[15] else None,
+        strategy_definition_version=row[16] if len(row) > 16 and row[16] else (row[14] if len(row) > 14 and row[14] else None),
     )
 
 
@@ -1628,7 +1632,8 @@ def _strategy_json(row: dict) -> dict:
             "data_availability_start": row.get("data_availability_start"),
             "data_availability_end": row.get("data_availability_end"),
             "comparison_window": row.get("comparison_window") or "unknown",
-            "strategy_version": row.get("strategy_version") or "unknown",
+            "strategy_version": row.get("strategy_definition_version") or row.get("strategy_version") or "unknown",
+            "strategy_definition_version": row.get("strategy_definition_version") or row.get("strategy_version") or "unknown",
             "config_version_id": row.get("config_version_id") or "unknown",
             "live_version_source": row.get("live_version_source") or "fills_have_no_version",
             "past_fills_bound_to_current_config": False,

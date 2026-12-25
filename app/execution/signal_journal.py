@@ -25,6 +25,8 @@ _seq_lock = threading.Lock()
 _started = False
 _flag_client = None
 _flag_client_lock = threading.Lock()
+_post_client_holder = None
+_post_client_lock = threading.Lock()
 _APP_VERSION = "signal-nexus"
 _receipt_id: ContextVar[str] = ContextVar("rp_receipt_id", default="")
 EVENT_STAGES = {
@@ -86,13 +88,16 @@ def offer(event: dict) -> None:
     try:
         _queue.put_nowait(event)
     except queue.Full:
+        logger.warning("signal journal queue was full")
         return
     except Exception:
+        logger.warning("signal journal was not offered")
         return
 
 
 def offer_event(event: dict) -> None:
     if not enabled():
+        logger.warning("signal event was not offered")
         return
     stored = dict(event)
     stored["journal_kind"] = "signal_event"
@@ -180,7 +185,9 @@ def prepare(event: dict) -> dict:
         "reject_reason": event.get("reject_reason"),
         "correlation_id": str(event.get("receipt_id") or event.get("correlation_id") or ""),
         "config_version_id": event.get("config_version_id") or "unknown",
-        "strategy_version": event.get("strategy_version") or "unknown",
+        "strategy_version": event.get("strategy_definition_version") or event.get("strategy_version") or "unknown",
+        "strategy_definition_version": event.get("strategy_definition_version") or event.get("strategy_version") or "unknown",
+        "definition_resolution": event.get("definition_resolution") or "unknown",
         "venue": event.get("venue") or "unknown",
         "execution_mode": mode,
         "kill_switch": bool(event.get("kill_switch")),
@@ -248,6 +255,30 @@ def validate_event_transition(previous_stages: list[str], stage: str) -> str | N
 def store_event(connection, row: dict) -> None:
     if contains_secret(row):
         raise ValueError("secret is not stored")
+    payload = dict(row)
+    existing = _fetchone(
+        connection,
+        "SELECT event_id FROM rp_signal_events WHERE event_id = %(event_id)s",
+        payload,
+    )
+    if existing is not None:
+        return
+    taken = _fetchone(
+        connection,
+        """
+        SELECT event_id FROM rp_signal_events
+        WHERE producer_id = %(producer_id)s AND producer_seq = %(producer_seq)s
+        """,
+        payload,
+    )
+    if taken is not None:
+        nxt = _fetchone(
+            connection,
+            "SELECT COALESCE(MAX(producer_seq), 0) + 1 FROM rp_signal_events WHERE producer_id = %(producer_id)s",
+            payload,
+        )
+        if nxt is not None:
+            payload["producer_seq"] = int(nxt[0])
     connection.execute(
         """
         INSERT INTO rp_signal_events (
@@ -262,8 +293,15 @@ def store_event(connection, row: dict) -> None:
         )
         ON CONFLICT DO NOTHING
         """,
-        row,
+        payload,
     )
+    stored = connection.execute(
+        "SELECT event_id FROM rp_signal_events WHERE event_id = %(event_id)s",
+        payload,
+    )
+    fetchone = getattr(stored, "fetchone", None)
+    if fetchone is not None and fetchone() is None:
+        raise RuntimeError("signal event was not stored")
 
 
 def _next_event_seq() -> int:
@@ -273,9 +311,56 @@ def _next_event_seq() -> int:
         return _EVENT_SEQ
 
 
+def version_evidence_writer_enabled() -> bool:
+    return os.environ.get("SIGNAL_NEXUS_VERSION_EVIDENCE_WRITER", "").strip() == "1"
+
+
+def _fetchone(connection, sql: str, params: dict):
+    result = connection.execute(sql, params)
+    fetchone = getattr(result, "fetchone", None)
+    if fetchone is None:
+        return None
+    return fetchone()
+
+
 def store_receipt(connection, row: dict) -> None:
     if contains_secret(row):
         raise ValueError("secret is not stored")
+    from app.execution.evidence_writer import receipt_versions, writer_enabled
+
+    payload = {
+        **row,
+        "body_redacted": json.dumps(row["body_redacted"], default=str),
+        "config_version_id": row.get("config_version_id") or "unknown",
+        "strategy_version": row.get("strategy_definition_version") or row.get("strategy_version") or "unknown",
+        "strategy_definition_version": row.get("strategy_definition_version") or row.get("strategy_version") or "unknown",
+    }
+    if writer_enabled() or version_evidence_writer_enabled():
+        payload = receipt_versions(payload)
+        payload["body_redacted"] = json.dumps(row["body_redacted"], default=str)
+    existing = _fetchone(
+        connection,
+        "SELECT receipt_id FROM rp_signal_receipts WHERE receipt_id = %(receipt_id)s",
+        payload,
+    )
+    if existing is not None:
+        return
+    taken = _fetchone(
+        connection,
+        """
+        SELECT receipt_id FROM rp_signal_receipts
+        WHERE producer_id = %(producer_id)s AND producer_seq = %(producer_seq)s
+        """,
+        payload,
+    )
+    if taken is not None:
+        nxt = _fetchone(
+            connection,
+            "SELECT COALESCE(MAX(producer_seq), 0) + 1 FROM rp_signal_receipts WHERE producer_id = %(producer_id)s",
+            payload,
+        )
+        if nxt is not None:
+            payload["producer_seq"] = int(nxt[0])
     connection.execute(
         """
         INSERT INTO rp_signal_receipts (
@@ -283,7 +368,7 @@ def store_receipt(connection, row: dict) -> None:
             body_truncated, body_sha256, strategy_id, symbol, action, bar_time_raw,
             exit_bar_close_raw, client_order_id, signal_key, outcome, reject_stage,
             reject_reason, execution_mode, kill_switch, app_version, max_bar_age_seconds,
-            config_version_id
+            config_version_id, strategy_version, strategy_definition_version
         )
         VALUES (
             %(receipt_id)s, %(producer_id)s, %(producer_seq)s, %(received_at)s,
@@ -291,16 +376,20 @@ def store_receipt(connection, row: dict) -> None:
             %(symbol)s, %(action)s, %(bar_time_raw)s, %(exit_bar_close_raw)s,
             %(client_order_id)s, %(signal_key)s, %(outcome)s, %(reject_stage)s,
             %(reject_reason)s, %(execution_mode)s, %(kill_switch)s, %(app_version)s,
-            %(max_bar_age_seconds)s, %(config_version_id)s
+            %(max_bar_age_seconds)s, %(config_version_id)s, %(strategy_version)s,
+            %(strategy_definition_version)s
         )
         ON CONFLICT DO NOTHING
         """,
-        {
-            **row,
-            "body_redacted": json.dumps(row["body_redacted"], default=str),
-            "config_version_id": row.get("config_version_id") or "unknown",
-        },
+        payload,
     )
+    stored = connection.execute(
+        "SELECT receipt_id FROM rp_signal_receipts WHERE receipt_id = %(receipt_id)s",
+        payload,
+    )
+    fetchone = getattr(stored, "fetchone", None)
+    if fetchone is not None and fetchone() is None:
+        raise RuntimeError("signal receipt was not stored")
 
 
 def handle_one(event: dict, post, spool_dir: Path | None = None) -> None:
@@ -371,18 +460,25 @@ def _worker_loop(held: queue.Queue) -> None:
             event = held.get()
         except Exception:
             continue
-        handle_one(event, _post_receipt)
+        try:
+            handle_one(event, _post_receipt)
+        except Exception:
+            logger.warning("signal journal worker failed")
 
 
 def _poll_loop() -> None:
     while True:
-        poll_once(_fetch_flag)
+        try:
+            poll_once(_fetch_flag)
+        except Exception:
+            set_enabled(False)
+            logger.warning("signal journal flag poll failed")
         try:
             import time
 
             time.sleep(5)
         except Exception:
-            return
+            logger.warning("signal journal flag poll sleep failed")
 
 
 def _research_client():
@@ -415,21 +511,38 @@ def _fetch_flag():
         response.close()
 
 
+def _post_http():
+    # Receipt and event POST must reuse one client. A new client per signal
+    # can exhaust the Render process and stop later journal delivery.
+    global _post_client_holder
+    with _post_client_lock:
+        if _post_client_holder is None:
+            import httpx
+
+            _post_client_holder = httpx.Client(timeout=2.0)
+        return _post_client_holder
+
+
 def _post_receipt(prepared: dict) -> None:
     base = os.environ.get("ANALYTICS_API_URL", "").strip().rstrip("/")
     secret = os.environ.get("ANALYTICS_API_SECRET", "")
     if not base or not secret:
+        logger.warning("signal journal post was skipped")
         return
-    import httpx
-
     path = "/api/research-signal-events" if prepared.get("stage") else "/api/research-signals"
-    response = httpx.post(
-        f"{base}{path}",
-        json=prepared,
-        headers={"Authorization": f"Bearer {secret}"},
-        timeout=2.0,
-    )
-    response.raise_for_status()
+    try:
+        response = _post_http().post(
+            f"{base}{path}",
+            json=prepared,
+            headers={"Authorization": f"Bearer {secret}"},
+        )
+        try:
+            response.raise_for_status()
+        finally:
+            response.close()
+    except Exception:
+        logger.warning("signal journal post failed")
+        raise
 
 
 def _next_seq() -> int:

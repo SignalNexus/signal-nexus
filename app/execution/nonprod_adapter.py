@@ -58,7 +58,8 @@ def complete_nonprod_chain(*, receipt: dict, signal: dict, trade_id: str) -> dic
     model["signal_id"] = order["signal_id"]
     model["execution_mode"] = "dry_run"
     model["exchange_order_sent"] = False
-    model["strategy_version"] = receipt.get("strategy_version") or "unknown"
+    model["strategy_version"] = receipt.get("strategy_definition_version") or receipt.get("strategy_version") or "unknown"
+    model["strategy_definition_version"] = model["strategy_version"]
     model["config_version_id"] = receipt["config_version_id"]
     return {
         "order": order,

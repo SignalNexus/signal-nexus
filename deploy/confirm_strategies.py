@@ -1,4 +1,4 @@
-"""Fail before SSH unless the checkout strategies file is the expected registry."""
+"""Fail before SSH unless the strategies file loads. Blob pin is optional."""
 
 import os
 import subprocess
@@ -12,7 +12,7 @@ def git_blob(path: Path) -> str:
     return subprocess.check_output(["git", "hash-object", str(path)], text=True).strip()
 
 
-def confirm(path: Path, expected_blob: str) -> str:
+def confirm(path: Path, expected_blob: str | None = None) -> str:
     if not path.is_file():
         raise SystemExit("strategies.yml is missing")
     if path.stat().st_size == 0:
@@ -38,15 +38,16 @@ def confirm(path: Path, expected_blob: str) -> str:
     if not loaded:
         raise SystemExit("strategies.yml is empty")
     blob = git_blob(path)
-    if blob != expected_blob:
+    if expected_blob and blob != expected_blob:
         raise SystemExit(f"strategies.yml blob {blob} != {expected_blob}")
     return blob
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: confirm_strategies.py PATH EXPECTED_BLOB")
-    blob = confirm(Path(sys.argv[1]), sys.argv[2])
+    if len(sys.argv) not in {2, 3}:
+        raise SystemExit("usage: confirm_strategies.py PATH [EXPECTED_BLOB]")
+    expected = sys.argv[2] if len(sys.argv) == 3 else None
+    blob = confirm(Path(sys.argv[1]), expected)
     print(f"strategies.yml blob {blob}")
 
 

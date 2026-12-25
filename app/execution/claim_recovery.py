@@ -51,6 +51,8 @@ def inspect(client_order_id: str) -> dict:
 
     with connect() as connection:
         create_schema(connection)
+        if not getattr(connection, "autocommit", False):
+            connection.commit()
         claim = connection.execute(
             """
             SELECT client_order_id, strategy_id, execution_id, action, claim_status,

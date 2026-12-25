@@ -308,15 +308,18 @@ def _run_deployment(
         return {"venue": deployment.venue, "status": "dry_run"}
     _notify(tasks, received)
     result = None
+    from app.execution.live import closing_order
+
     for attempt in (1, 2):
         try:
-            result = _execute_live(
-                bound,
-                payload.action,
-                payload.client_order_id,
-                load_strategies(),
-                payload.exit_bar_close_ms(),
-            )
+            with closing_order(payload.client_order_id):
+                result = _execute_live(
+                    bound,
+                    payload.action,
+                    payload.client_order_id,
+                    load_strategies(),
+                    payload.exit_bar_close_ms(),
+                )
             break
         except Exception as exc:
             text = public_order_error(exc)
@@ -340,6 +343,15 @@ def _run_deployment(
                 continue
             if timed_out:
                 settle(payload.client_order_id, deployment.venue, retry=True)
+                from app.execution.close_retry import note_if_unfinished
+                from app.execution.live import LiveResult
+
+                note_if_unfinished(
+                    bound,
+                    payload.action,
+                    LiveResult("not_sent", False, "order result unknown"),
+                    payload.client_order_id,
+                )
                 _notify(
                     tasks,
                     order_not_sent(
@@ -370,10 +382,22 @@ def _run_deployment(
         strategy_id = payload.strategy_id
 
         def watched() -> None:
+            from app.execution.live import closing_order
+
             try:
-                follow_up()
+                with closing_order(client_order_id):
+                    follow_up()
             except Exception as exc:
                 send_audit(order_failed(strategy_id, public_order_error(exc), venue=venue))
+                from app.execution.close_retry import note_if_unfinished
+                from app.execution.live import LiveResult
+
+                note_if_unfinished(
+                    bound,
+                    payload.action,
+                    LiveResult("order_failed", True, public_order_error(exc)),
+                    client_order_id,
+                )
             finally:
                 settle(client_order_id, venue, retry=False)
 
@@ -456,15 +480,21 @@ def _offer_receipt(receipt: dict) -> None:
     from app.execution.signal_journal import enabled, offer
 
     if not enabled():
+        from app.execution.signal_journal import logger as journal_logger
+
+        journal_logger.warning("signal receipt was not offered")
         return
     try:
         offer(receipt)
     except Exception:
+        from app.execution.signal_journal import logger as journal_logger
+
+        journal_logger.warning("signal receipt was not offered")
         return
 
 
 def _offer_stage(payload, deployment, stage: str, outcome: str, reason_text: str | None = None) -> None:
-    from app.execution.signal_journal import offer_event
+    from app.execution.signal_journal import current_receipt_id, offer_event
 
     try:
         offer_event(
@@ -476,9 +506,13 @@ def _offer_stage(payload, deployment, stage: str, outcome: str, reason_text: str
                 "size_quote": deployment.size_quote,
                 "reason_text": reason_text,
                 "source": "webhook_execution",
+                "receipt_id": current_receipt_id(),
             }
         )
     except Exception:
+        from app.execution.signal_journal import logger as journal_logger
+
+        journal_logger.warning("signal event was not offered")
         return
 
 
@@ -497,7 +531,17 @@ def _receipt(body: dict, outcome: str, **extra: object) -> dict:
         "receipt_id": current_receipt_id() or str(uuid4()),
         "correlation_id": current_receipt_id() or None,
         "config_version_id": extra.pop("config_version_id", None) or (loaded or {}).get("config_version_id") or "unknown",
-        "strategy_version": extra.pop("strategy_version", None) or (loaded or {}).get("strategy_version") or "unknown",
+        "strategy_version": extra.pop("strategy_version", None)
+        or (loaded or {}).get("strategy_definition_version")
+        or (loaded or {}).get("strategy_version")
+        or "unknown",
+        "strategy_definition_version": extra.pop("strategy_definition_version", None)
+        or (loaded or {}).get("strategy_definition_version")
+        or (loaded or {}).get("strategy_version")
+        or "unknown",
+        "definition_resolution": extra.pop("definition_resolution", None)
+        or (loaded or {}).get("definition_resolution")
+        or "unknown",
         "venue": venue or (loaded or {}).get("venue") or "unknown",
     }
     receipt.update(extra)

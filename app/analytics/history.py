@@ -94,4 +94,5 @@ def _fill_view(row: tuple) -> FillView:
         record_type=__import__("app.analytics.record_type", fromlist=["classify_record_type"]).classify_record_type(row[0]),
         strategy_version=row[14] if len(row) > 14 and row[14] else None,
         config_version_id=row[15] if len(row) > 15 and row[15] else None,
+        strategy_definition_version=row[16] if len(row) > 16 and row[16] else (row[14] if len(row) > 14 and row[14] else None),
     )

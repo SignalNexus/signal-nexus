@@ -212,7 +212,8 @@ def _strategy_result(raw) -> dict[str, Decimal | int | str | None] | None:
         reasons.append("missing_profit_factor")
     if unit != "usdt":
         reasons.append("pnl_unit_not_usdt")
-    if raw.get("strategy_version") in (None, ""):
+    definition_version = raw.get("strategy_definition_version") or raw.get("strategy_version")
+    if definition_version in (None, ""):
         reasons.append("strategy_version_unknown")
     if raw.get("config_version_id") in (None, ""):
         reasons.append("configuration_version_unknown")
@@ -230,7 +231,8 @@ def _strategy_result(raw) -> dict[str, Decimal | int | str | None] | None:
         "profit_factor": pf,
         "profit_factor_status": pf_status,
         "pnl_unit": unit,
-        "strategy_version": raw.get("strategy_version") or "unknown",
+        "strategy_version": raw.get("strategy_definition_version") or raw.get("strategy_version") or "unknown",
+        "strategy_definition_version": raw.get("strategy_definition_version") or raw.get("strategy_version") or "unknown",
         "config_version_id": raw.get("config_version_id") or "unknown",
         "cost_model": raw.get("cost_model") or "unknown",
         "funding": "unknown",

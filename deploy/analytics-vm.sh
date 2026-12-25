@@ -198,6 +198,27 @@ fi
 echo "analytics api health"
 curl -fsS --max-time 2 http://127.0.0.1:8080/health
 echo
+if [[ -n "${CORE_SHA:-}" ]]; then
+  CORE_SHA="$CORE_SHA" python3 - <<'PY'
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+root = Path(os.environ["CORE_DIRECTORY"])
+identity = {
+    "commit": os.environ["CORE_SHA"],
+    "source": "github",
+    "deployed": True,
+    "written_at": datetime.now(timezone.utc).isoformat(),
+}
+artifact_sha = os.environ.get("ARTIFACT_SHA256", "").strip()
+if artifact_sha:
+    identity["artifact_sha256"] = artifact_sha
+(root / "DEPLOY_IDENTITY.json").write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
+print("deploy identity", identity["commit"])
+PY
+fi
 
 sudo -n systemctl is-active --quiet signal-nexus-analytics-api
 sudo -n systemctl is-active --quiet signal-nexus-analytics-importer
