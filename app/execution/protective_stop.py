@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 
@@ -46,6 +47,9 @@ _cycle_stats = {
 }
 _mark_client = None
 _mark_client_lock = Lock()
+_defaults_lock = Lock()
+_defaults_cache_key: tuple[str, str, str] | None = None
+_defaults_cache: "StopDefaults | None" = None
 
 _held: ContextVar[dict | None] = ContextVar("protective_stop_hold", default=None)
 _skip_lock = Lock()
@@ -110,32 +114,66 @@ def policy_from_mapping(block: object) -> StopPolicy:
     return StopPolicy(block["enabled"], loss_pct, profit_pct)
 
 
+def invalidate_exit_defaults_cache() -> None:
+    global _defaults_cache_key, _defaults_cache
+    with _defaults_lock:
+        _defaults_cache_key = None
+        _defaults_cache = None
+
+
 def load_exit_defaults(path: Path | None = None) -> StopDefaults:
+    global _defaults_cache_key, _defaults_cache
     from app.execution.router import RegistryRejection
+    from app.venues import REGISTRY_PATH as VENUE_REGISTRY_PATH
+    from app.venues import load_venues
 
     source = defaults_path() if path is None else path
     if not source.is_file():
+        invalidate_exit_defaults_cache()
         return StopDefaults()
-    loaded = yaml.safe_load(source.read_text(encoding="utf-8"))
-    if loaded is None:
-        return StopDefaults()
-    if not isinstance(loaded, dict) or set(loaded) - {"protective_exit", "venues"}:
-        raise RegistryRejection("protective exit is invalid")
-    global_policy = None
-    if "protective_exit" in loaded:
-        global_policy = policy_from_mapping(loaded["protective_exit"])
-    venues = loaded.get("venues", {})
-    if not isinstance(venues, dict):
-        raise RegistryRejection("protective exit is invalid")
-    from app.venues import load_venues
-
-    known = load_venues()
-    rows = []
-    for venue, block in venues.items():
-        if not isinstance(venue, str) or venue not in known:
-            raise RegistryRejection("protective exit is invalid")
-        rows.append((venue, policy_from_mapping(block)))
-    return StopDefaults(global_policy, tuple(rows))
+    try:
+        digest = sha256(source.read_bytes()).hexdigest()
+        venue_digest = sha256(VENUE_REGISTRY_PATH.read_bytes()).hexdigest()
+    except OSError:
+        invalidate_exit_defaults_cache()
+        raise RegistryRejection("protective exit is invalid") from None
+    key = (str(source), digest, venue_digest)
+    with _defaults_lock:
+        if _defaults_cache_key == key and _defaults_cache is not None:
+            return _defaults_cache
+    try:
+        loaded = yaml.safe_load(source.read_text(encoding="utf-8"))
+        if loaded is None:
+            parsed = StopDefaults()
+        else:
+            if not isinstance(loaded, dict) or set(loaded) - {"protective_exit", "venues"}:
+                raise RegistryRejection("protective exit is invalid")
+            global_policy = None
+            if "protective_exit" in loaded:
+                global_policy = policy_from_mapping(loaded["protective_exit"])
+            venues = loaded.get("venues", {})
+            if not isinstance(venues, dict):
+                raise RegistryRejection("protective exit is invalid")
+            known = load_venues()
+            rows = []
+            for venue, block in venues.items():
+                if not isinstance(venue, str) or venue not in known:
+                    raise RegistryRejection("protective exit is invalid")
+                rows.append((venue, policy_from_mapping(block)))
+            parsed = StopDefaults(global_policy, tuple(rows))
+    except RegistryRejection:
+        invalidate_exit_defaults_cache()
+        raise
+    except (OSError, yaml.YAMLError):
+        invalidate_exit_defaults_cache()
+        raise RegistryRejection("protective exit is invalid") from None
+    except Exception:
+        invalidate_exit_defaults_cache()
+        raise
+    with _defaults_lock:
+        _defaults_cache_key = key
+        _defaults_cache = parsed
+    return parsed
 
 
 def resolve_policy(strategy, deployment, defaults: StopDefaults | None = None) -> StopPolicy:

@@ -1,5 +1,7 @@
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 
 import yaml
 
@@ -7,6 +9,9 @@ from app.config_dir import config_file
 
 REGISTRY_PATH = config_file("venues.yml")
 STABLE_QUOTES = frozenset({"USD", "USDC", "USDG", "USDT"})
+_venue_lock = Lock()
+_venue_cache_key: tuple[str, str] | None = None
+_venue_cache: dict[str, "Venue"] | None = None
 
 
 @dataclass(frozen=True)
@@ -17,32 +22,66 @@ class Venue:
     quote: str | None = None
 
 
+def invalidate_venue_cache() -> None:
+    global _venue_cache_key, _venue_cache
+    with _venue_lock:
+        _venue_cache_key = None
+        _venue_cache = None
+
+
+def _file_digest(path: Path) -> str:
+    return sha256(path.read_bytes()).hexdigest()
+
+
 def load_venues(path: Path | None = None) -> dict[str, Venue]:
+    global _venue_cache_key, _venue_cache
     if path is None:
         path = REGISTRY_PATH
-    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
-    rows = loaded.get("venues") if isinstance(loaded, dict) else None
-    if not isinstance(rows, list):
-        raise ValueError("venue registry is invalid")
-    venues: dict[str, Venue] = {}
-    for raw in rows:
-        if not isinstance(raw, dict):
+    try:
+        digest = _file_digest(path)
+    except OSError:
+        invalidate_venue_cache()
+        raise
+    key = (str(path), digest)
+    with _venue_lock:
+        if _venue_cache_key == key and _venue_cache is not None:
+            return dict(_venue_cache)
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        rows = loaded.get("venues") if isinstance(loaded, dict) else None
+        if not isinstance(rows, list):
             raise ValueError("venue registry is invalid")
-        venue_id = raw.get("id")
-        asset_class = raw.get("asset_class")
-        enabled = raw.get("enabled")
-        quote = raw.get("quote")
-        if (
-            not isinstance(venue_id, str)
-            or not venue_id
-            or venue_id in venues
-            or asset_class not in ("spot", "futures")
-            or not isinstance(enabled, bool)
-            or (quote is not None and (not isinstance(quote, str) or not quote))
-        ):
-            raise ValueError("venue registry is invalid")
-        venues[venue_id] = Venue(venue_id, asset_class, enabled, quote)
-    return venues
+        venues: dict[str, Venue] = {}
+        for raw in rows:
+            if not isinstance(raw, dict):
+                raise ValueError("venue registry is invalid")
+            venue_id = raw.get("id")
+            asset_class = raw.get("asset_class")
+            enabled = raw.get("enabled")
+            quote = raw.get("quote")
+            if (
+                not isinstance(venue_id, str)
+                or not venue_id
+                or venue_id in venues
+                or asset_class not in ("spot", "futures")
+                or not isinstance(enabled, bool)
+                or (quote is not None and (not isinstance(quote, str) or not quote))
+            ):
+                raise ValueError("venue registry is invalid")
+            venues[venue_id] = Venue(venue_id, asset_class, enabled, quote)
+    except ValueError:
+        invalidate_venue_cache()
+        raise
+    except (OSError, yaml.YAMLError):
+        invalidate_venue_cache()
+        raise ValueError("venue registry is invalid") from None
+    except Exception:
+        invalidate_venue_cache()
+        raise
+    with _venue_lock:
+        _venue_cache_key = key
+        _venue_cache = venues
+    return dict(venues)
 
 
 def asset_class_of(venue: str | None) -> str:

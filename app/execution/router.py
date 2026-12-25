@@ -1,5 +1,7 @@
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 
 import yaml
 
@@ -7,6 +9,9 @@ from app.config_dir import config_file
 from app.venues import asset_class_of, enabled_venues, load_venues, order_symbol
 
 REGISTRY_PATH = config_file("strategies.yml")
+_strategy_lock = Lock()
+_strategy_cache_key: tuple | None = None
+_strategy_cache: dict[str, "Strategy"] | None = None
 
 
 class RegistryRejection(Exception):
@@ -61,26 +66,78 @@ class Strategy:
         )
 
 
+def invalidate_strategy_cache() -> None:
+    global _strategy_cache_key, _strategy_cache
+    with _strategy_lock:
+        _strategy_cache_key = None
+        _strategy_cache = None
+
+
+def _digest_or_missing(path: Path) -> str:
+    try:
+        return sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return "missing"
+
+
+def _strategy_cache_identity(path: Path) -> tuple:
+    from app.execution.protective_stop import defaults_path, load_exit_defaults
+    from app.venues import REGISTRY_PATH as VENUE_REGISTRY_PATH
+
+    return (
+        str(path),
+        _digest_or_missing(path),
+        str(VENUE_REGISTRY_PATH),
+        _digest_or_missing(VENUE_REGISTRY_PATH),
+        str(defaults_path()),
+        _digest_or_missing(defaults_path()),
+        id(load_venues),
+        id(load_exit_defaults),
+    )
+
+
 def load_strategies(path: Path | None = None) -> dict[str, Strategy]:
+    global _strategy_cache_key, _strategy_cache
     if path is None:
         path = REGISTRY_PATH
-    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(loaded, dict):
-        raise RegistryRejection("strategy registry is invalid")
-    strategies: dict[str, Strategy] = {}
-    for strategy_id, raw in loaded.items():
-        if not isinstance(strategy_id, str) or not isinstance(raw, dict):
+    try:
+        key = _strategy_cache_identity(path)
+    except OSError:
+        invalidate_strategy_cache()
+        raise RegistryRejection("strategy registry is invalid") from None
+    with _strategy_lock:
+        if _strategy_cache_key == key and _strategy_cache is not None:
+            return dict(_strategy_cache)
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
             raise RegistryRejection("strategy registry is invalid")
-        strategies[strategy_id] = _strategy(strategy_id, raw)
-    _reject_mixed_directions(strategies)
-    _reject_leverage(strategies)
-    from app.execution.protective_stop import load_exit_defaults
+        strategies: dict[str, Strategy] = {}
+        for strategy_id, raw in loaded.items():
+            if not isinstance(strategy_id, str) or not isinstance(raw, dict):
+                raise RegistryRejection("strategy registry is invalid")
+            strategies[strategy_id] = _strategy(strategy_id, raw)
+        _reject_mixed_directions(strategies)
+        _reject_leverage(strategies)
+        from app.execution.protective_stop import load_exit_defaults
 
-    load_exit_defaults()
-    from app.execution.config_receipt import maybe_record_load
+        load_exit_defaults()
+        from app.execution.config_receipt import maybe_record_load
 
-    maybe_record_load(strategies, path)
-    return strategies
+        maybe_record_load(strategies, path)
+    except RegistryRejection:
+        invalidate_strategy_cache()
+        raise
+    except (OSError, yaml.YAMLError):
+        invalidate_strategy_cache()
+        raise RegistryRejection("strategy registry is invalid") from None
+    except Exception:
+        invalidate_strategy_cache()
+        raise
+    with _strategy_lock:
+        _strategy_cache_key = key
+        _strategy_cache = strategies
+    return dict(strategies)
 
 
 def leverage_book(venue: str) -> dict[str, int]:
