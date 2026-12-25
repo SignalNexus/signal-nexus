@@ -136,8 +136,10 @@ def settle_against_account(venue: str, strategy_id: str, symbol: str) -> bool:
 
 def retry_due(now: datetime, execute) -> list[str]:
     from app.core.config import kill_switch_enabled
+    from app.execution.order_hold import drop_stale_holds
     from app.execution.strategy_lots import close_quantity
 
+    drop_stale_holds()
     if kill_switch_enabled():
         return []
     with _lock:
@@ -211,6 +213,9 @@ def watch_forever(sleeper) -> None:
     while True:
         sleeper(RETRY_SECONDS)
         try:
+            from app.execution.order_hold import drop_stale_holds
+
+            drop_stale_holds()
             from app.execution.dispatch import execute_order
             from app.execution.router import load_strategies
 

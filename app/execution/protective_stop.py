@@ -581,6 +581,9 @@ def watch_forever(sleeper, *, cycles: int | None = None) -> None:
             continue
         started = datetime.now(timezone.utc)
         try:
+            from app.execution.order_hold import drop_stale_holds
+
+            drop_stale_holds()
             _cycle_once()
             finished = datetime.now(timezone.utc)
             _record_cycle(started, finished, None)

@@ -765,7 +765,7 @@ def apply_futures_history(orders: list[dict], codes: dict[str, str]) -> None:
 def apply_arcus_fills(fills: list[dict], codes: dict[str, str]) -> None:
     from app.execution.positions import strategy_of
 
-    grouped: dict[str, tuple[str, bool, Decimal, Decimal]] = {}
+    grouped: dict[tuple[str, str], tuple[str, bool, Decimal, Decimal]] = {}
     for fill in fills:
         client_id = str(fill.get("clientId") or "")
         identified = strategy_of(client_id, codes)
@@ -781,12 +781,14 @@ def apply_arcus_fills(fills: list[dict], codes: dict[str, str]) -> None:
             continue
         closing = mark in ("c", "f")
         quote = price * size if price > 0 else Decimal("0")
-        current = grouped.get(client_id)
+        order_id = str(fill.get("orderId") or "")
+        group_key = (client_id, order_id)
+        current = grouped.get(group_key)
         if current is None:
-            grouped[client_id] = (strategy_id, closing, size, quote)
+            grouped[group_key] = (strategy_id, closing, size, quote)
         else:
-            grouped[client_id] = (strategy_id, closing, current[2] + size, current[3] + quote)
-    for order_key, (strategy_id, closing, size, quote) in grouped.items():
+            grouped[group_key] = (strategy_id, closing, current[2] + size, current[3] + quote)
+    for (order_key, order_id), (strategy_id, closing, size, quote) in grouped.items():
         price = quote / size if quote > 0 and size > 0 else None
         note_fill(
             "arcus",
@@ -796,6 +798,7 @@ def apply_arcus_fills(fills: list[dict], codes: dict[str, str]) -> None:
             size,
             fill_price=price,
             protect=not closing and price is not None and price > 0,
+            exchange_order_id=order_id or None,
         )
 
 

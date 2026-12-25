@@ -103,6 +103,21 @@ def finish(venue: str, client_order_id: str, result) -> None:
         logger.warning("order hold was not finished")
 
 
+def drop_stale_holds() -> None:
+    from app.execution.strategy_lots import configured, connect
+
+    if not configured():
+        return
+    try:
+        with connect() as connection:
+            if connection is None:
+                return
+            _drop_stale(connection)
+            connection.commit()
+    except Exception:
+        logger.warning("stale order hold was not dropped")
+
+
 def _drop_stale(connection) -> None:
     connection.execute(
         """

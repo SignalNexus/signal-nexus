@@ -378,10 +378,17 @@ def _as_decimal(value) -> Decimal | None:
 
 def _symbol_keys(symbol: str) -> tuple[str, ...]:
     keys = [symbol]
-    if symbol.endswith("/USD"):
-        keys.append(symbol + "T")
-    elif symbol.endswith("/USDT"):
-        keys.append(symbol[:-1])
+    if "/" not in symbol:
+        return tuple(keys)
+    base, quote = symbol.split("/", 1)
+    from app.venues import STABLE_QUOTES
+
+    if quote.upper() not in STABLE_QUOTES:
+        return tuple(keys)
+    for alt in ("USD", "USDT", "USDC", "USDG"):
+        candidate = f"{base}/{alt}"
+        if candidate not in keys:
+            keys.append(candidate)
     return tuple(keys)
 
 
