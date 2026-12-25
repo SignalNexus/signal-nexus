@@ -259,6 +259,21 @@ def _applied_progress(
         from app.analytics.schema import load_applied_fill
 
         order_previous = load_applied_fill(connection, venue, exchange_order_id)
+        # 取引所番号がまだ無い過去分は、枠付き番号の生涯数量から割り当てる。
+        if order_previous == 0 and previous > 0:
+            keyed = _keyed_quantity_for_client(connection, venue, order_key)
+            unkeyed = _unkeyed_quantity_for_client(connection, venue, order_key)
+            explained = keyed + unkeyed
+            coverage = Decimal("0")
+            if explained > 0 and previous <= explained:
+                coverage = previous - keyed
+            if coverage < 0:
+                coverage = Decimal("0")
+            allocated = _allocated_unkeyed_quantity(
+                connection, venue, order_key, exchange_order_id, coverage
+            )
+            if allocated > 0:
+                order_previous = allocated
         if filled < order_previous:
             filled = order_previous
         delta = filled - order_previous
@@ -289,6 +304,118 @@ def _client_fill_quantity(connection, venue: str, order_key: str) -> Decimal:
     if row is None or row[0] is None:
         return Decimal("0")
     return row[0] if isinstance(row[0], Decimal) else Decimal(str(row[0]))
+
+
+def _as_decimal(value) -> Decimal:
+    if value is None:
+        return Decimal("0")
+    return value if isinstance(value, Decimal) else Decimal(str(value))
+
+
+def _keyed_quantity_for_client(connection, venue: str, order_key: str) -> Decimal:
+    connection.execute("SAVEPOINT keyed_client_qty")
+    try:
+        row = connection.execute(
+            """
+            SELECT COALESCE(SUM(applied.filled), 0)
+            FROM strategy_lot_applied AS applied
+            WHERE applied.venue = %(venue)s
+              AND applied.order_key <> %(order_key)s
+              AND applied.order_key IN (
+                SELECT DISTINCT exchange_order_id
+                FROM fills
+                WHERE venue = %(venue)s
+                  AND exchange_client_order_id = %(order_key)s
+                  AND COALESCE(exchange_order_id, '') <> ''
+              )
+            """,
+            {"venue": venue, "order_key": order_key},
+        ).fetchone()
+        connection.execute("RELEASE SAVEPOINT keyed_client_qty")
+    except Exception:
+        connection.execute("ROLLBACK TO SAVEPOINT keyed_client_qty")
+        return Decimal("0")
+    if row is None:
+        return Decimal("0")
+    return _as_decimal(row[0])
+
+
+def _unkeyed_quantity_for_client(connection, venue: str, order_key: str) -> Decimal:
+    connection.execute("SAVEPOINT unkeyed_client_qty")
+    try:
+        row = connection.execute(
+            """
+            SELECT COALESCE(SUM(fills.quantity), 0)
+            FROM fills
+            WHERE fills.venue = %(venue)s
+              AND fills.exchange_client_order_id = %(order_key)s
+              AND COALESCE(fills.exchange_order_id, '') <> ''
+              AND NOT EXISTS (
+                SELECT 1
+                FROM strategy_lot_applied AS applied
+                WHERE applied.venue = fills.venue
+                  AND applied.order_key = fills.exchange_order_id
+              )
+            """,
+            {"venue": venue, "order_key": order_key},
+        ).fetchone()
+        connection.execute("RELEASE SAVEPOINT unkeyed_client_qty")
+    except Exception:
+        connection.execute("ROLLBACK TO SAVEPOINT unkeyed_client_qty")
+        return Decimal("0")
+    if row is None:
+        return Decimal("0")
+    return _as_decimal(row[0])
+
+
+def _allocated_unkeyed_quantity(
+    connection,
+    venue: str,
+    order_key: str,
+    exchange_order_id: str,
+    coverage: Decimal,
+) -> Decimal:
+    if coverage <= 0:
+        return Decimal("0")
+    connection.execute("SAVEPOINT unkeyed_alloc")
+    try:
+        rows = connection.execute(
+            """
+            SELECT fills.exchange_order_id,
+                   COALESCE(SUM(fills.quantity), 0),
+                   MIN(fills.filled_at),
+                   MIN(fills.trade_id)
+            FROM fills
+            WHERE fills.venue = %(venue)s
+              AND fills.exchange_client_order_id = %(order_key)s
+              AND COALESCE(fills.exchange_order_id, '') <> ''
+            GROUP BY fills.exchange_order_id
+            ORDER BY MIN(fills.filled_at), MIN(fills.trade_id)
+            """,
+            {"venue": venue, "order_key": order_key},
+        ).fetchall()
+        connection.execute("RELEASE SAVEPOINT unkeyed_alloc")
+    except Exception:
+        connection.execute("ROLLBACK TO SAVEPOINT unkeyed_alloc")
+        return Decimal("0")
+    remaining = coverage
+    allocated = Decimal("0")
+    from app.analytics.schema import load_applied_fill
+
+    for order_id, quantity, _filled_at, _trade_id in rows:
+        current_id = str(order_id or "")
+        if not current_id:
+            continue
+        if load_applied_fill(connection, venue, current_id) > 0:
+            continue
+        qty = _as_decimal(quantity)
+        take = qty if qty <= remaining else remaining
+        if current_id == exchange_order_id:
+            allocated = take
+        remaining -= take
+        if remaining <= 0:
+            break
+    return allocated
 
 
 def _registered_side(strategy_id: str) -> str:

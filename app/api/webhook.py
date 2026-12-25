@@ -1,8 +1,9 @@
+import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from threading import Thread
-from uuid import uuid4
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -461,9 +462,10 @@ def _run_chosen(payload: WebhookPayload, strategy: Strategy, chosen: list[Deploy
     if len(chosen) <= 1:
         return [_run_deployment(None, payload, strategy, deployment) for deployment in chosen]
     with ThreadPoolExecutor(max_workers=len(chosen)) as pool:
-        running = [
-            pool.submit(_run_deployment, None, payload, strategy, deployment) for deployment in chosen
-        ]
+        running = []
+        for deployment in chosen:
+            ctx = contextvars.copy_context()
+            running.append(pool.submit(ctx.run, _run_deployment, None, payload, strategy, deployment))
         return [item.result() for item in running]
 
 
