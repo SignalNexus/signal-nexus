@@ -176,6 +176,7 @@ STATEMENTS = (
         venue text NOT NULL CHECK (venue = 'risex'),
         symbol text NOT NULL CHECK (char_length(symbol) > 0),
         created_at timestamptz NOT NULL DEFAULT now(),
+        client_order_id text,
         CHECK (reference_id >= 1)
     )
     """,
@@ -320,6 +321,12 @@ def create_schema(connection) -> None:
                     connection.execute(
                         f"ALTER TABLE fills ADD COLUMN IF NOT EXISTS {column} text"
                     )
+        if _relation_exists(connection, "risex_order_references") and not _column_exists(
+            connection, "risex_order_references", "client_order_id"
+        ):
+            connection.execute(
+                "ALTER TABLE risex_order_references ADD COLUMN IF NOT EXISTS client_order_id text"
+            )
     if _relation_exists(connection, "arcus_lots"):
         connection.execute(
             """
@@ -372,18 +379,30 @@ def ensure_read_indexes(connection) -> None:
 _RISEX_SIDES = frozenset({"LONG", "SHORT", "FLAT", "COVER"})
 
 
-def insert_risex_reference(connection, strategy_id: str, side: str, symbol: str) -> int:
+def insert_risex_reference(
+    connection, strategy_id: str, side: str, symbol: str, client_order_id: str | None = None
+) -> int:
     if side not in _RISEX_SIDES:
         raise ValueError("side is not LONG, SHORT, FLAT, or COVER")
     if not str(strategy_id).strip() or not str(symbol).strip():
         raise ValueError("strategy_id and symbol are required")
+    linked = str(client_order_id or "").strip()
+    if not linked:
+        from app.execution.live import current_closing_order_id
+
+        linked = current_closing_order_id()
     row = connection.execute(
         """
-        INSERT INTO risex_order_references (strategy_id, side, venue, symbol)
-        VALUES (%(strategy_id)s, %(side)s, 'risex', %(symbol)s)
+        INSERT INTO risex_order_references (strategy_id, side, venue, symbol, client_order_id)
+        VALUES (%(strategy_id)s, %(side)s, 'risex', %(symbol)s, %(client_order_id)s)
         RETURNING reference_id
         """,
-        {"strategy_id": strategy_id, "side": side, "symbol": symbol},
+        {
+            "strategy_id": strategy_id,
+            "side": side,
+            "symbol": symbol,
+            "client_order_id": linked or None,
+        },
     ).fetchone()
     return int(row[0])
 
@@ -418,6 +437,27 @@ def load_risex_references(connection, reference_ids: list[str]) -> dict[str, tup
         {"ids": numbers},
     ).fetchall()
     return {str(row[0]): (str(row[1]), str(row[2])) for row in rows}
+
+
+def load_risex_client_order_ids(connection, reference_ids: list[str]) -> dict[str, str]:
+    numbers = []
+    for value in reference_ids:
+        if str(value).isdecimal():
+            numbers.append(int(value))
+    if not numbers or not _column_exists(connection, "risex_order_references", "client_order_id"):
+        return {}
+    rows = connection.execute(
+        """
+        SELECT reference_id, client_order_id
+        FROM risex_order_references
+        WHERE venue = 'risex'
+          AND reference_id = ANY(%(ids)s)
+          AND client_order_id IS NOT NULL
+          AND char_length(client_order_id) > 0
+        """,
+        {"ids": numbers},
+    ).fetchall()
+    return {str(row[0]): str(row[1]) for row in rows}
 
 
 def load_risex_reference_sides(connection, reference_ids: list[str]) -> dict[str, str]:
@@ -575,6 +615,7 @@ def insert_fill(
             """,
             {"trade_id": trade_id, "fee_asset": fee_asset},
         )
+    # 既存Fillの空 client_order_id は再取り込みで埋めない。新規FillだけがINSERT時に相関キーを持つ。
     # 再取り込みは価格や数量を書き換えない。未分類のまま残った帰属だけを後から埋める。
     if ignore_conflict and strategy_name and strategy_name != "未分類":
         connection.execute(

@@ -98,6 +98,10 @@ def closing_order(client_order_id: str) -> Iterator[None]:
         _closing_order_id.reset(token)
 
 
+def current_closing_order_id() -> str:
+    return _closing_order_id.get() or ""
+
+
 def orders_are_deferred() -> bool:
     return _order_deferred.get()
 

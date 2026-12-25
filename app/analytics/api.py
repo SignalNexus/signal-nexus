@@ -533,6 +533,7 @@ def _accept_then(strategy, action: str, client_order_id: str, work):
         from app.execution.live import closing_order
 
         try:
+            _record_venue_order_link(strategy, action, client_order_id)
             blocked = entry_block_reason(strategy, action)
             if blocked is None:
                 from app.execution.entry_admission import wp9b_entry_block_reason
@@ -569,6 +570,32 @@ def _accept_then(strategy, action: str, client_order_id: str, work):
 
     Thread(target=run, daemon=True).start()
     return {"status": "accepted", "sent": True, "deferred": True, "reason": ""}
+
+
+_LINKED_VENUES = frozenset({"popdex", "qfex", "ondo"})
+
+
+def _record_venue_order_link(strategy, action: str, client_order_id: str) -> None:
+    venue = str(getattr(strategy, "venue", "") or "")
+    if venue not in _LINKED_VENUES or not str(client_order_id or "").strip():
+        return
+    from app.execution.positions import exchange_client_order_id
+
+    try:
+        exchange_id = exchange_client_order_id(
+            strategy.strategy_id, client_order_id, action, venue=venue
+        )
+        if len(exchange_id) != 32:
+            return
+        with _connect() as connection:
+            create_schema(connection)
+            link_order(
+                connection,
+                exchange_client_order_id=exchange_id,
+                client_order_id=client_order_id,
+            )
+    except Exception:
+        logger.warning("venue order link was not stored")
 
 
 def _deferred_response(result) -> dict[str, object] | None:

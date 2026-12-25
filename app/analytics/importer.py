@@ -10,6 +10,7 @@ from app.analytics.schema import (
     create_schema,
     insert_fill,
     load_order_links,
+    load_risex_client_order_ids,
     record_ingest_success,
 )
 from app.venues import asset_class_of
@@ -214,8 +215,24 @@ def ingest_venue_fills(connection, now: datetime) -> int:
         try:
             with connection.transaction():
                 create_schema(connection)
+                links = load_order_links(connection)
+                risex_ids = [
+                    str(row.get("exchange_client_order_id") or "")
+                    for row in rows
+                    if isinstance(row, dict)
+                ]
+                risex_clients = (
+                    load_risex_client_order_ids(connection, risex_ids) if venue_id == "risex" else {}
+                )
                 for row in rows:
-                    if isinstance(row, dict) and insert_fill(connection, ignore_conflict=True, **row):
+                    if not isinstance(row, dict):
+                        continue
+                    _attach_link(row, links)
+                    if not row.get("client_order_id") and venue_id == "risex":
+                        linked = risex_clients.get(str(row.get("exchange_client_order_id") or ""))
+                        if linked:
+                            row["client_order_id"] = linked
+                    if insert_fill(connection, ignore_conflict=True, **row):
                         inserted += 1
         except Exception:
             logger.warning("venue fills were not read: %s", venue_id)
@@ -695,7 +712,7 @@ def _millis(value) -> datetime | None:
 
 
 def _attach_link(row: dict, links: dict) -> None:
-    linked = links.get(row["exchange_client_order_id"] or "")
+    linked = links.get(row.get("exchange_client_order_id") or "")
     if linked is None:
         return
     client_order_id, signal_time, signal_price = linked
