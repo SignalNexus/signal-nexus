@@ -136,6 +136,10 @@ def discard_event_buffer(reason: str = "receipt_absent") -> None:
     with _EVENT_BUFFER_LOCK:
         rows = _EVENT_BUFFERS.pop(receipt_id, [])
     _buffer_events.set(False)
+    if not enabled():
+        if rows:
+            logger.warning("signal event was not offered")
+        return
     for row in rows:
         dropped = dict(row)
         dropped["journal_kind"] = "signal_event_drop"
@@ -158,19 +162,20 @@ def offer(event: dict) -> bool:
 
 
 def offer_event(event: dict) -> None:
-    if not enabled():
-        logger.warning("signal event was not offered")
-        return
     stored = dict(event)
     stored["journal_kind"] = "signal_event"
     stored.setdefault("receipt_id", current_receipt_id())
     receipt_id = str(stored.get("receipt_id") or "")
+    # 受信中の receipt に紐づく段階は、flag の一時失敗でも捨てない。
     if _buffer_events.get() and receipt_id:
         with _EVENT_BUFFER_LOCK:
             held = _EVENT_BUFFERS.get(receipt_id)
             if held is not None:
                 held.append(stored)
                 return
+    if not enabled():
+        logger.warning("signal event was not offered")
+        return
     offer(stored)
 
 

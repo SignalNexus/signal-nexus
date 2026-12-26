@@ -285,6 +285,17 @@ def _ensure_statement(connection, statement: str) -> None:
     connection.execute(statement)
 
 
+def _audit_kind_check_current(connection) -> bool:
+    row = connection.execute(
+        """
+        SELECT pg_get_constraintdef(oid)
+        FROM pg_constraint
+        WHERE conname = 'audits_kind_check'
+        """
+    ).fetchone()
+    return row is not None and "signal_event_dropped" in str(row[0])
+
+
 def limit_idle_transactions(connection) -> None:
     connection.execute(
         "SELECT set_config('idle_in_transaction_session_timeout', %s, false)",
@@ -315,6 +326,11 @@ def create_schema(connection) -> None:
         for statement in STATEMENTS:
             if "order_hold" in statement or "webhook_claim" in statement:
                 _ensure_statement(connection, statement)
+        # 既存 DB は CREATE を繰り返さない。古い CHECK のときだけ現行 kind 一覧へ合わせる。
+        if _relation_exists(connection, "audits") and not _audit_kind_check_current(connection):
+            for statement in STATEMENTS:
+                if "audits_kind_check" in statement:
+                    connection.execute(statement)
         # 既存の fills には、後から足した列だけを足す。CREATE INDEX は繰り返さない。
         if _relation_exists(connection, "fills"):
             for column in ("strategy_version", "config_version_id", "strategy_definition_version"):
