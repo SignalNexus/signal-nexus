@@ -27,6 +27,8 @@ class FillView:
     strategy_version: str | None = None
     config_version_id: str | None = None
     strategy_definition_version: str | None = None
+    signal_time: datetime | None = None
+    signal_price: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -317,6 +319,8 @@ def fill_view_from_row(row: tuple) -> FillView:
         exchange_client_order_id=row[13] if len(row) > 13 and row[13] else None,
         record_type=__import__("app.analytics.record_type", fromlist=["classify_record_type"]).classify_record_type(row[0]),
         strategy_version=row[14] if len(row) > 14 and row[14] else None,
+        signal_time=row[17] if len(row) > 17 else None,
+        signal_price=row[18] if len(row) > 18 else None,
         config_version_id=row[15] if len(row) > 15 and row[15] else None,
         strategy_definition_version=row[16] if len(row) > 16 and row[16] else (row[14] if len(row) > 14 and row[14] else None),
     )
@@ -613,6 +617,24 @@ def _stored_version(values: list[str | None]) -> tuple[str, str]:
     return known[0], "stored_fill_version"
 
 
+def _forward_coverage(items: list[FillView]) -> dict:
+    """Coverage of fields already stored on fills. Missing values stay unknown."""
+    notionals = []
+    for fill in items:
+        if fill.fill_price is None:
+            continue
+        notionals.append(fill.quantity * fill.fill_price)
+    known_notional = len(notionals) == len(items) and bool(items)
+    return {
+        "fill_count": len(items),
+        "client_order_id_known": sum(1 for fill in items if fill.client_order_id),
+        "signal_time_known": sum(1 for fill in items if fill.signal_time is not None),
+        "signal_price_known": sum(1 for fill in items if fill.signal_price is not None),
+        "observed_fill_notional": None if not known_notional else format(sum(notionals, Decimal("0")), "f"),
+        "observed_fill_notional_status": "observed" if known_notional else "unknown",
+    }
+
+
 def attach_live_comparison_evidence(rows: list[dict], fills: list[FillView]) -> list[dict]:
     """Attach observed live period and per-asset fees. Past fills are not backfilled."""
     grouped: dict[tuple[str, str], list[FillView]] = defaultdict(list)
@@ -665,6 +687,7 @@ def attach_live_comparison_evidence(rows: list[dict], fills: list[FillView]) -> 
                 "fee_fill_count_by_asset": dict(sorted(fee_counts.items())),
                 "fee_class": "observed" if items else "unknown",
                 "mixed_asset_fee_sum": None,
+                **_forward_coverage(items),
             }
         )
     return attached

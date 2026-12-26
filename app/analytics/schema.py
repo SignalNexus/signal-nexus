@@ -767,7 +767,9 @@ _FILL_COLUMNS = """
             exchange_client_order_id,
             strategy_version,
             config_version_id,
-            strategy_definition_version
+            strategy_definition_version,
+            signal_time,
+            signal_price
 """
 
 

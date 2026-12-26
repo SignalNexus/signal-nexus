@@ -232,6 +232,7 @@ def ingest_venue_fills(connection, now: datetime) -> int:
                         linked = risex_clients.get(str(row.get("exchange_client_order_id") or ""))
                         if linked:
                             row["client_order_id"] = linked
+                    _observe_signal_time(row)
                     if insert_fill(connection, ignore_conflict=True, **row):
                         inserted += 1
         except Exception:
@@ -714,6 +715,7 @@ def _millis(value) -> datetime | None:
 def _attach_link(row: dict, links: dict) -> None:
     linked = links.get(row.get("exchange_client_order_id") or "")
     if linked is None:
+        _observe_signal_time(row)
         return
     client_order_id, signal_time, signal_price = linked
     row["client_order_id"] = client_order_id
@@ -721,6 +723,14 @@ def _attach_link(row: dict, links: dict) -> None:
         row["signal_time"] = signal_time
     if signal_price is not None:
         row["signal_price"] = signal_price
+    _observe_signal_time(row)
+
+
+def _observe_signal_time(row: dict) -> None:
+    if row.get("client_order_id") and row.get("signal_time") is None:
+        from app.analytics.signal_time import observed_signal_time
+
+        row["signal_time"] = observed_signal_time(row.get("client_order_id"))
 
 
 def _load_arcus_fills(now: datetime, get) -> list[dict]:

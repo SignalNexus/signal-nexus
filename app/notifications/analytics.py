@@ -78,8 +78,18 @@ def report_order_link(
         "exchange_client_order_id": exchange_client_order_id,
         "client_order_id": client_order_id,
     }
+    if signal_time is None:
+        from app.analytics.signal_time import observed_signal_time
+
+        observed = observed_signal_time(client_order_id)
+        if observed is not None:
+            signal_time = observed.isoformat().replace("+00:00", "Z")
     if signal_time is not None:
         body["signal_time"] = signal_time
+    if signal_price is None:
+        from app.analytics.signal_time import observed_signal_price
+
+        signal_price = observed_signal_price(client_order_id)
     if signal_price is not None:
         body["signal_price"] = signal_price
     _post("/api/order-links", body)

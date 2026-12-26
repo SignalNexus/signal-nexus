@@ -589,12 +589,17 @@ def _record_venue_order_link(strategy, action: str, client_order_id: str) -> Non
         )
         if len(exchange_id) != 32:
             return
+        from app.analytics.signal_time import observed_signal_price, observed_signal_time
+
+        remembered = observed_signal_price(client_order_id)
         with _connect() as connection:
             create_schema(connection)
             link_order(
                 connection,
                 exchange_client_order_id=exchange_id,
                 client_order_id=client_order_id,
+                signal_time=observed_signal_time(client_order_id),
+                signal_price=None if remembered is None else Decimal(remembered),
             )
     except Exception:
         logger.warning("venue order link was not stored")
@@ -1056,6 +1061,8 @@ def _fill_view(row: tuple) -> FillView:
         exchange_client_order_id=row[13] if len(row) > 13 and row[13] else None,
         record_type=__import__("app.analytics.record_type", fromlist=["classify_record_type"]).classify_record_type(row[0]),
         strategy_version=row[14] if len(row) > 14 and row[14] else None,
+        signal_time=row[17] if len(row) > 17 else None,
+        signal_price=row[18] if len(row) > 18 else None,
         config_version_id=row[15] if len(row) > 15 and row[15] else None,
         strategy_definition_version=row[16] if len(row) > 16 and row[16] else (row[14] if len(row) > 14 and row[14] else None),
     )
@@ -1675,6 +1682,12 @@ def _strategy_json(row: dict) -> dict:
             "fee_fill_count_by_asset": row.get("fee_fill_count_by_asset") or {},
             "fee_class": row.get("fee_class") or "unknown",
             "mixed_asset_fee_sum": None,
+            "fill_count": row.get("fill_count") or 0,
+            "client_order_id_known": row.get("client_order_id_known") or 0,
+            "signal_time_known": row.get("signal_time_known") or 0,
+            "signal_price_known": row.get("signal_price_known") or 0,
+            "observed_fill_notional": row.get("observed_fill_notional"),
+            "observed_fill_notional_status": row.get("observed_fill_notional_status") or "unknown",
         }
     )
     return payload
@@ -1803,14 +1816,20 @@ def _metric_json(row: dict, name_key: str) -> dict:
 
 
 def _store_link(body: OrderLinkIn) -> None:
+    from app.analytics.signal_time import observed_signal_price, observed_signal_time
+
+    remembered = observed_signal_price(body.client_order_id)
+    signal_price = body.signal_price
+    if signal_price is None and remembered is not None:
+        signal_price = Decimal(remembered)
     with _connect() as connection:
         create_schema(connection)
         link_order(
             connection,
             exchange_client_order_id=body.exchange_client_order_id,
             client_order_id=body.client_order_id,
-            signal_time=body.signal_time,
-            signal_price=body.signal_price,
+            signal_time=body.signal_time or observed_signal_time(body.client_order_id),
+            signal_price=signal_price,
         )
 
 

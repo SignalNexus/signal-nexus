@@ -1,6 +1,7 @@
 import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from threading import Thread
 from typing import Literal
 from uuid import uuid4
@@ -149,6 +150,7 @@ class WebhookPayload(BaseModel):
     bar_time: str = Field(min_length=1)
     client_order_id: str = Field(min_length=1)
     exit_bar_close: str | None = None
+    close: str | None = None
 
     @field_validator("bar_time")
     @classmethod
@@ -162,6 +164,22 @@ class WebhookPayload(BaseModel):
         if value is not None:
             _parse_time(value, "exit_bar_close")
         return value
+
+    @field_validator("close")
+    @classmethod
+    def close_is_positive_price(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            price = Decimal(text)
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError("close must be a positive price") from exc
+        if price <= 0:
+            raise ValueError("close must be a positive price")
+        return format(price, "f")
 
     @model_validator(mode="after")
     def exit_bar_close_only_on_sell(self) -> "WebhookPayload":
@@ -617,6 +635,10 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
         if blocked is not None:
             receipt = _receipt(body, "rejected", reject_reason=blocked, reject_stage="venue_validation")
             return _reject(tasks, body, blocked, blocked)
+        if payload.close is not None:
+            from app.analytics.signal_time import remember_signal_close
+
+            remember_signal_close(payload.client_order_id, payload.close)
         from app.execution.entry_admission import wp9b_entry_block_reason
         from app.execution.position_lifecycle import clear_inflight, note_inflight
         from app.execution.wp9b_flags import is_entry, lifecycle_enabled

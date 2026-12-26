@@ -419,6 +419,9 @@ def store_receipt(connection, row: dict) -> None:
     if writer_enabled() or version_evidence_writer_enabled():
         payload = receipt_versions(payload)
         payload["body_redacted"] = json.dumps(row["body_redacted"], default=str)
+    from app.analytics.signal_time import observed_bar_time
+
+    payload["bar_time"] = observed_bar_time(payload.get("bar_time_raw"))
     existing = _fetchone(
         connection,
         "SELECT receipt_id FROM rp_signal_receipts WHERE receipt_id = %(receipt_id)s",
@@ -447,14 +450,14 @@ def store_receipt(connection, row: dict) -> None:
         INSERT INTO rp_signal_receipts (
             receipt_id, producer_id, producer_seq, received_at, body_redacted,
             body_truncated, body_sha256, strategy_id, symbol, action, bar_time_raw,
-            exit_bar_close_raw, client_order_id, signal_key, outcome, reject_stage,
+            bar_time, exit_bar_close_raw, client_order_id, signal_key, outcome, reject_stage,
             reject_reason, execution_mode, kill_switch, app_version, max_bar_age_seconds,
             config_version_id, strategy_version, strategy_definition_version
         )
         VALUES (
             %(receipt_id)s, %(producer_id)s, %(producer_seq)s, %(received_at)s,
             %(body_redacted)s::jsonb, %(body_truncated)s, %(body_sha256)s, %(strategy_id)s,
-            %(symbol)s, %(action)s, %(bar_time_raw)s, %(exit_bar_close_raw)s,
+            %(symbol)s, %(action)s, %(bar_time_raw)s, %(bar_time)s, %(exit_bar_close_raw)s,
             %(client_order_id)s, %(signal_key)s, %(outcome)s, %(reject_stage)s,
             %(reject_reason)s, %(execution_mode)s, %(kill_switch)s, %(app_version)s,
             %(max_bar_age_seconds)s, %(config_version_id)s, %(strategy_version)s,
