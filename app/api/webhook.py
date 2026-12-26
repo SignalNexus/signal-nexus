@@ -478,21 +478,28 @@ def _accepted(targets: tuple[Deployment, ...], chosen: list[Deployment]) -> dict
     }
 
 
-def _offer_receipt(receipt: dict) -> None:
-    from app.execution.signal_journal import enabled, offer
+def _offer_receipt(receipt: dict) -> bool:
+    from app.execution.signal_journal import enabled, mark_receipt_post_failed, offer
 
+    receipt_id = str(receipt.get("receipt_id") or "")
     if not enabled():
         from app.execution.signal_journal import logger as journal_logger
 
         journal_logger.warning("signal receipt was not offered")
-        return
+        mark_receipt_post_failed(receipt_id)
+        return False
     try:
-        offer(receipt)
+        offered = offer(receipt)
     except Exception:
         from app.execution.signal_journal import logger as journal_logger
 
         journal_logger.warning("signal receipt was not offered")
-        return
+        mark_receipt_post_failed(receipt_id)
+        return False
+    if not offered:
+        mark_receipt_post_failed(receipt_id)
+        return False
+    return True
 
 
 def _offer_stage(payload, deployment, stage: str, outcome: str, reason_text: str | None = None) -> None:
@@ -566,9 +573,16 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
     ):
         raise HTTPException(status_code=401, detail="unauthorized")
     receipt: dict = {}
-    from app.execution.signal_journal import bind_receipt_id, reset_receipt_id
+    from app.execution.signal_journal import (
+        begin_event_buffer,
+        bind_receipt_id,
+        discard_event_buffer,
+        flush_event_buffer,
+        reset_receipt_id,
+    )
 
     receipt_token = bind_receipt_id(str(uuid4()))
+    begin_event_buffer()
     try:
         if "size" in body:
             receipt = _receipt(body, "rejected", reject_reason="size is not accepted", reject_stage="strategy_validation")
@@ -705,7 +719,21 @@ async def receive_webhook(request: Request, tasks: BackgroundTasks) -> dict[str,
         return {"status": _overall(rows), "venues": rows}
     finally:
         if receipt:
-            _offer_receipt(receipt)
+            offered = _offer_receipt(receipt)
+            try:
+                if offered:
+                    flush_event_buffer()
+                else:
+                    discard_event_buffer("receipt_not_offered")
+            except Exception:
+                from app.execution.signal_journal import logger as journal_logger
+
+                journal_logger.warning("signal event was not offered")
+        else:
+            try:
+                discard_event_buffer("receipt_absent")
+            except Exception:
+                pass
         try:
             reset_receipt_id(receipt_token)
         except Exception:

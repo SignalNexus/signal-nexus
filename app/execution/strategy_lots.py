@@ -643,10 +643,14 @@ def record_close_gap(connection, venue: str, strategy_id: str, delta: Decimal) -
     from app.analytics.schema import load_close_applied, save_close_applied
 
     current = load_close_applied(connection, venue, strategy_id)
+    measured = _measured(connection, venue, strategy_id, opening=False)
     if current is None:
-        current = _measured(connection, venue, strategy_id, opening=False)
+        current = measured
         if current is None:
             return
+    elif measured is not None and current < measured:
+        # 取り込み済みクローズより遅れている累計は、今回の未取込クローズを隠す。
+        current = measured
     save_close_applied(connection, venue, strategy_id, current + delta)
 
 
@@ -656,10 +660,13 @@ def record_open_gap(connection, venue: str, strategy_id: str, delta: Decimal) ->
     from app.analytics.schema import load_open_applied, save_open_applied
 
     current = load_open_applied(connection, venue, strategy_id)
+    measured = _measured(connection, venue, strategy_id, opening=True)
     if current is None:
-        current = _measured(connection, venue, strategy_id, opening=True)
+        current = measured
         if current is None:
             return
+    elif measured is not None and current < measured:
+        current = measured
     save_open_applied(connection, venue, strategy_id, current + delta)
 
 
@@ -672,6 +679,9 @@ def aligned_quantity(
     ingested_opens: Decimal,
 ) -> Decimal:
     fill_adjusted = adjusted_open(opened, close_applied, ingested_closes)
+    # ロットと約定履歴が一致している建玉を、遅れて残ったクローズ累計だけでフラットにしない。
+    if stored > 0 and opened > 0 and stored == opened and fill_adjusted < opened:
+        fill_adjusted = opened
     if stored <= fill_adjusted:
         return fill_adjusted
     if open_applied is None:
@@ -1215,6 +1225,9 @@ def _restore_one(venue: str, strategy_id: str) -> None:
         set_quantity(venue, strategy_id, target)
         stored = target
     if stored <= 0:
+        return
+    # 約定履歴がフラットなら、残ロットや取消済みストップを戻さない。
+    if book.opened <= 0:
         return
     price = _open_fill_price(venue, strategy_id)
     if price is None or price <= 0:

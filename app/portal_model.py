@@ -12,6 +12,7 @@ AUDIT_LABELS = {
     "validation_rejected": "REJECTED",
     "order_failed": "FAILED",
     "duplicate_discarded": "DROPPED",
+    "signal_event_dropped": "DROPPED",
     "order_accepted": "ACCEPTED",
 }
 

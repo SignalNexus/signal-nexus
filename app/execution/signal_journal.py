@@ -29,6 +29,15 @@ _post_client_holder = None
 _post_client_lock = threading.Lock()
 _APP_VERSION = "signal-nexus"
 _receipt_id: ContextVar[str] = ContextVar("rp_receipt_id", default="")
+_buffer_events: ContextVar[bool] = ContextVar("rp_buffer_events", default=False)
+_EVENT_BUFFERS: dict[str, list[dict]] = {}
+_EVENT_BUFFER_LOCK = threading.Lock()
+
+
+class ReceiptMissing(RuntimeError):
+    """Raised when an event is stored without its receipt row."""
+
+
 EVENT_STAGES = {
     "targeted",
     "killed",
@@ -54,6 +63,26 @@ _EVENT_SEQ = 0
 _EVENT_SEQ_LOCK = threading.Lock()
 _SEEN_EVENTS: set[tuple[str, str, str]] = set()
 _SEEN_LOCK = threading.Lock()
+_FAILED_RECEIPTS: set[str] = set()
+_FAILED_RECEIPT_LOCK = threading.Lock()
+
+
+def reset_receipt_post_state() -> None:
+    with _FAILED_RECEIPT_LOCK:
+        _FAILED_RECEIPTS.clear()
+
+
+def mark_receipt_post_failed(receipt_id: str) -> None:
+    if receipt_id:
+        with _FAILED_RECEIPT_LOCK:
+            _FAILED_RECEIPTS.add(receipt_id)
+
+
+def receipt_post_failed(receipt_id: str) -> bool:
+    if not receipt_id:
+        return False
+    with _FAILED_RECEIPT_LOCK:
+        return receipt_id in _FAILED_RECEIPTS
 
 
 def enabled() -> bool:
@@ -84,15 +113,48 @@ def current_receipt_id() -> str:
     return _receipt_id.get() or ""
 
 
-def offer(event: dict) -> None:
+def begin_event_buffer() -> None:
+    receipt_id = current_receipt_id()
+    if not receipt_id:
+        return
+    with _EVENT_BUFFER_LOCK:
+        _EVENT_BUFFERS[receipt_id] = []
+    _buffer_events.set(True)
+
+
+def flush_event_buffer() -> None:
+    receipt_id = current_receipt_id()
+    with _EVENT_BUFFER_LOCK:
+        rows = _EVENT_BUFFERS.pop(receipt_id, [])
+    _buffer_events.set(False)
+    for row in rows:
+        offer(row)
+
+
+def discard_event_buffer(reason: str = "receipt_absent") -> None:
+    receipt_id = current_receipt_id()
+    with _EVENT_BUFFER_LOCK:
+        rows = _EVENT_BUFFERS.pop(receipt_id, [])
+    _buffer_events.set(False)
+    for row in rows:
+        dropped = dict(row)
+        dropped["journal_kind"] = "signal_event_drop"
+        dropped["drop_reason"] = reason
+        dropped.setdefault("receipt_id", receipt_id)
+        if not offer(dropped):
+            logger.warning("signal event drop was not offered")
+
+
+def offer(event: dict) -> bool:
     try:
         _queue.put_nowait(event)
+        return True
     except queue.Full:
         logger.warning("signal journal queue was full")
-        return
+        return False
     except Exception:
         logger.warning("signal journal was not offered")
-        return
+        return False
 
 
 def offer_event(event: dict) -> None:
@@ -102,6 +164,13 @@ def offer_event(event: dict) -> None:
     stored = dict(event)
     stored["journal_kind"] = "signal_event"
     stored.setdefault("receipt_id", current_receipt_id())
+    receipt_id = str(stored.get("receipt_id") or "")
+    if _buffer_events.get() and receipt_id:
+        with _EVENT_BUFFER_LOCK:
+            held = _EVENT_BUFFERS.get(receipt_id)
+            if held is not None:
+                held.append(stored)
+                return
     offer(stored)
 
 
@@ -263,6 +332,13 @@ def store_event(connection, row: dict) -> None:
     )
     if existing is not None:
         return
+    receipt = _fetchone(
+        connection,
+        "SELECT receipt_id FROM rp_signal_receipts WHERE receipt_id = %(receipt_id)s",
+        payload,
+    )
+    if receipt is None:
+        raise ReceiptMissing("signal receipt is missing")
     taken = _fetchone(
         connection,
         """
@@ -396,18 +472,27 @@ def handle_one(event: dict, post, spool_dir: Path | None = None) -> None:
     if event.get("journal_kind") == "signal_event":
         handle_event(event, post, spool_dir)
         return
+    if event.get("journal_kind") == "signal_event_drop":
+        handle_event_drop(event, spool_dir)
+        return
+    receipt_id = str(event.get("receipt_id") or "")
+    posted = False
     try:
         prepared = prepare(event)
     except Exception:
         logger.warning("signal journal was not stored")
+        mark_receipt_post_failed(receipt_id)
         return
+    receipt_id = str(prepared.get("receipt_id") or receipt_id)
     if contains_secret(prepared):
         logger.warning("signal journal was not stored")
+        mark_receipt_post_failed(receipt_id)
         return
     try:
         _write_spool(prepared, spool_dir)
     except Exception:
         logger.warning("signal journal was not stored")
+        mark_receipt_post_failed(receipt_id)
         return
     try:
         _delete_old_spool(spool_dir)
@@ -415,8 +500,11 @@ def handle_one(event: dict, post, spool_dir: Path | None = None) -> None:
         logger.warning("signal journal was not stored")
     try:
         post(prepared)
+        posted = True
     except Exception:
         logger.warning("signal journal was not stored")
+    if not posted:
+        mark_receipt_post_failed(receipt_id)
 
 
 def handle_event(event: dict, post, spool_dir: Path | None = None) -> None:
@@ -433,6 +521,16 @@ def handle_event(event: dict, post, spool_dir: Path | None = None) -> None:
     if contains_secret(prepared):
         logger.warning("signal event was not stored")
         return
+    if receipt_post_failed(str(prepared.get("receipt_id") or "")):
+        handle_event_drop(
+            {
+                **prepared,
+                "journal_kind": "signal_event_drop",
+                "drop_reason": "receipt_post_failed",
+            },
+            spool_dir,
+        )
+        return
     try:
         _write_spool(prepared, spool_dir)
     except Exception:
@@ -442,6 +540,40 @@ def handle_event(event: dict, post, spool_dir: Path | None = None) -> None:
         post(prepared)
     except Exception:
         logger.warning("signal event was not stored")
+
+
+def handle_event_drop(event: dict, spool_dir: Path | None = None) -> None:
+    reason = str(event.get("drop_reason") or "unknown")
+    receipt_id = str(event.get("receipt_id") or "")
+    venue = str(event.get("venue") or "")
+    strategy_id = str(event.get("strategy_id") or "")
+    stage = str(event.get("stage") or "")
+    logger.warning("signal event was dropped")
+    recorded = {
+        "journal_kind": "signal_event_drop",
+        "drop_reason": reason,
+        "receipt_id": receipt_id,
+        "venue": venue,
+        "strategy_id": strategy_id,
+        "stage": stage,
+        "outcome": str(event.get("outcome") or ""),
+    }
+    try:
+        _write_spool(recorded, spool_dir)
+    except Exception:
+        logger.warning("signal event drop was not stored")
+    try:
+        from app.notifications.analytics import enqueue_audit
+
+        enqueue_audit(
+            "signal_event_dropped",
+            strategy_id,
+            "",
+            f"{reason} receipt_id={receipt_id} stage={stage}",
+            venue=venue,
+        )
+    except Exception:
+        logger.warning("signal event drop was not audited")
 
 
 def start_background() -> None:
@@ -530,19 +662,29 @@ def _post_receipt(prepared: dict) -> None:
         logger.warning("signal journal post was skipped")
         return
     path = "/api/research-signal-events" if prepared.get("stage") else "/api/research-signals"
-    try:
-        response = _post_http().post(
-            f"{base}{path}",
-            json=prepared,
-            headers={"Authorization": f"Bearer {secret}"},
-        )
+    last_error: Exception | None = None
+    for attempt in range(3):
         try:
-            response.raise_for_status()
-        finally:
-            response.close()
-    except Exception:
-        logger.warning("signal journal post failed")
-        raise
+            response = _post_http().post(
+                f"{base}{path}",
+                json=prepared,
+                headers={"Authorization": f"Bearer {secret}"},
+            )
+            try:
+                response.raise_for_status()
+            finally:
+                response.close()
+            return
+        except Exception as exc:
+            last_error = exc
+            logger.warning("signal journal post failed")
+            if attempt == 2:
+                break
+            import time
+
+            time.sleep(0.05 * (attempt + 1))
+    if last_error is not None:
+        raise last_error
 
 
 def _next_seq() -> int:

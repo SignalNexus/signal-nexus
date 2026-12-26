@@ -14,6 +14,7 @@ AUDIT_KIND_LABELS = {
     "order_failed": "失敗",
     "duplicate_discarded": "再送の破棄",
     "order_accepted": "受け付け",
+    "signal_event_dropped": "イベント破棄",
 }
 AUDIT_KINDS = (*AUDIT_KIND_LABELS, "order_planned")
 

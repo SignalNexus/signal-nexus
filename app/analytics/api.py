@@ -221,7 +221,7 @@ async def research_signal_events(
     authorization: str | None = Header(default=None),
 ):
     from app.execution.protective_journal import enabled as research_enabled
-    from app.execution.signal_journal import contains_secret, store_event
+    from app.execution.signal_journal import ReceiptMissing, contains_secret, store_event
 
     _require_secret(authorization)
     try:
@@ -237,6 +237,8 @@ async def research_signal_events(
             store_event(connection, body)
             if not getattr(connection, "autocommit", False):
                 connection.commit()
+    except ReceiptMissing:
+        raise HTTPException(status_code=409, detail="signal receipt is missing") from None
     except Exception:
         raise HTTPException(status_code=500, detail="signal event was not stored") from None
     return {"status": "ok"}
